@@ -4,3 +4,5 @@ detector/weights/
 logs/
 tools/.venv-export/
 tools/.export-cache/
+datasets/
+recordings/
