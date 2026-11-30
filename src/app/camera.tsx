@@ -119,6 +119,13 @@ export default function CameraScreen() {
         style={styles.footerButton}
       />
       <ActionButton
+        label="Veer test"
+        accessibilityHint="Tests veer detection for street crossings, with the phone in your pocket."
+        onPress={() => router.push('/veer-test' as never)}
+        tone="outline"
+        style={styles.footerButton}
+      />
+      <ActionButton
         label="Cue preferences"
         accessibilityHint="Opens cue preferences."
         onPress={() => router.push('/cue-preferences' as never)}
