@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from advio_to_esp import esp_crop, headings_deg
+from advio_to_esp import esp_crop, headings_deg, pitch_down_deg
 
 
 def yaw_quat(degrees_left: float) -> list[float]:
@@ -46,3 +46,10 @@ def test_tilting_the_phone_down_does_not_change_heading():
 def test_esp_crop_is_landscape_qvga():
     portrait = np.zeros((1280, 720, 3), np.uint8)
     assert esp_crop(portrait).shape == (240, 320, 3)
+
+
+def test_pitch_down_reads_the_camera_tilt_below_the_horizon():
+    tilt = math.radians(-30) / 2  # rotate about the phone's x axis: camera looks 30 deg down
+    q = np.array([[math.cos(tilt), math.sin(tilt), 0.0, 0.0], yaw_quat(0)])
+    down, level = pitch_down_deg(q)
+    assert math.isclose(down, 30, abs_tol=1e-6) and abs(level) < 1e-9

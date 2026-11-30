@@ -51,6 +51,9 @@ DEDUPE_SECONDS = 120.0
 # Distance guesses: clamp to what a chest camera can place, default when it cannot.
 MIN_DISTANCE_M = 1.0
 MAX_DISTANCE_M = 15.0
+# Only report once the object has been seen close enough to place (8 m): a far box ends
+# at or above the horizon, where the ground-plane distance is unknown or unreliable.
+MAX_REPORT_DISTANCE_M = 8.0
 DEFAULT_DISTANCE_M = 4.0
 OVERHEAD_DISTANCE_M = 3.0
 # Within this many degrees of straight ahead counts as "ahead".
@@ -77,11 +80,13 @@ class Relative:
     bearing_deg: float
     distance_m: float
     side: str  # "left", "ahead" or "right"
+    measured: bool = True  # False when the distance is a default guess
 
 
 def relative_position(box: Box, kind: str, cam: CameraGeometry) -> Relative:
     cx = (box.x0 + box.x1) / 2
     bearing = math.degrees(math.atan2(cx - cam.width / 2, cam.fx))
+    measured = True
     if kind == "overhead":
         distance = OVERHEAD_DISTANCE_M
     else:
@@ -91,9 +96,10 @@ def relative_position(box: Box, kind: str, cam: CameraGeometry) -> Relative:
             distance = cam.camera_height_m / math.tan(math.radians(below))
         else:
             distance = DEFAULT_DISTANCE_M  # Bottom at or above the horizon: can't tell.
+            measured = False
         distance = min(MAX_DISTANCE_M, max(MIN_DISTANCE_M, distance))
     side = "ahead" if abs(bearing) <= AHEAD_DEG else ("right" if bearing > 0 else "left")
-    return Relative(bearing_deg=bearing, distance_m=distance, side=side)
+    return Relative(bearing_deg=bearing, distance_m=distance, side=side, measured=measured)
 
 
 def offset_lat_lng(lat: float, lng: float, bearing_deg: float, metres: float) -> tuple[float, float]:
@@ -133,6 +139,7 @@ class _Candidate:
     confidence_sum: float = 0.0
     best_confidence: float = 0.0
     best_box: Box | None = None
+    best_seen: float = 0.0  # when the best (nearest) view was seen
     reported: bool = False
 
 
@@ -150,6 +157,8 @@ class SightingReporter:
     camera: CameraGeometry = field(default_factory=CameraGeometry)
     _candidates: list[_Candidate] = field(default_factory=list)
     _recent: list[tuple[str, tuple[float, float], float]] = field(default_factory=list)
+    # The view and placement behind the latest report, for checking reports by eye.
+    last_view: tuple[Box, float, Relative] | None = None
 
     def update(self, boxes: list[Box], now: float, fix: Fix | None,
                seen_at: datetime | None = None) -> list[dict]:
@@ -178,9 +187,8 @@ class SightingReporter:
             cand.hits += 1
             cand.confidence_sum += box.confidence
             cand.best_confidence = max(cand.best_confidence, box.confidence)
-            # The biggest box is the closest view, which places it best.
-            if cand.best_box is None or _area(box) > _area(cand.best_box):
-                cand.best_box = box
+            if cand.best_box is None or _closer(box, cand.best_box, MAPPABLE[box.class_name][0]):
+                cand.best_box, cand.best_seen = box, now
             report = self._maybe_report(cand, now, fix, seen_at)
             if report:
                 reports.append(report)
@@ -194,7 +202,12 @@ class SightingReporter:
                 or cand.confidence_sum / cand.hits < MIN_MEAN_CONFIDENCE
                 or cand.best_confidence < MIN_BEST_CONFIDENCE):
             return None
+        kind = MAPPABLE[cand.class_name][0]
+        rel = relative_position(cand.best_box, kind, self.camera)
+        if kind != "overhead" and (not rel.measured or rel.distance_m > MAX_REPORT_DISTANCE_M):
+            return None  # Not close enough to place yet; wait for a nearer view.
         cand.reported = True
+        self.last_view = (cand.best_box, cand.best_seen, rel)
         report = self._build(cand, fix, seen_at or datetime.now(timezone.utc))
         spot = (report["location"]["lat"], report["location"]["lng"])
         if any(kind == report["kind"] and distance_m(spot, where) <= DEDUPE_METRES
@@ -220,6 +233,15 @@ class SightingReporter:
             "deviceId": self.device_id,
             "source": "camera",
         }
+
+
+def _closer(new: Box, old: Box, kind: str) -> bool:
+    """Is ``new`` a closer (better-placed) view than ``old``? On the ground, the box whose
+    bottom edge is lowest in the frame is the nearest; ties go to the newer view. Overhead
+    things have no ground contact, so the bigger box is taken as nearer."""
+    if kind == "overhead":
+        return _area(new) >= _area(old)
+    return new.y1 >= old.y1
 
 
 def _area(box: Box) -> float:

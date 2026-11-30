@@ -8,7 +8,7 @@ ground, in degrees, unwrapped (it can pass 360), relative to the first frame.
 
     python tools/advio_to_esp.py datasets/advio/advio-22 datasets/advio-esp/advio-22
 
-Output: frames/000001.jpg ..., frames.csv (index,t,heading_deg), meta.json.
+Output: frames/000001.jpg ..., frames.csv (index,t,heading_deg,pitch_down_deg), meta.json.
 """
 
 import argparse
@@ -51,6 +51,13 @@ def headings_deg(quats: np.ndarray) -> np.ndarray:
     return np.degrees(np.unwrap(angle))
 
 
+def pitch_down_deg(quats: np.ndarray) -> np.ndarray:
+    """How far the camera points below the horizon, in degrees (world y is up)."""
+    rot = quat_to_matrix(quats[:, 0], quats[:, 1], quats[:, 2], quats[:, 3])
+    forward = rot @ CAMERA_FORWARD
+    return -np.degrees(np.arcsin(np.clip(forward[:, 1], -1, 1)))
+
+
 def esp_crop(frame: np.ndarray, out_w: int = OUT_W) -> np.ndarray:
     """Centre-crop a portrait frame to landscape 4:3 and shrink it (320x240 by default)."""
     h, w = frame.shape[:2]
@@ -62,6 +69,7 @@ def esp_crop(frame: np.ndarray, out_w: int = OUT_W) -> np.ndarray:
 def convert(src: Path, dst: Path, fps: float, jpeg_quality: int, out_w: int = OUT_W) -> dict:
     poses = np.loadtxt(src / "ground-truth" / "pose.csv", delimiter=",")
     pose_t, pose_heading = poses[:, 0], headings_deg(poses[:, 4:8])
+    pose_pitch = pitch_down_deg(poses[:, 4:8])
     frame_times = np.loadtxt(src / "iphone" / "frames.csv", delimiter=",")[:, 0]
 
     (dst / "frames").mkdir(parents=True, exist_ok=True)
@@ -82,7 +90,8 @@ def convert(src: Path, dst: Path, fps: float, jpeg_quality: int, out_w: int = OU
         number = len(rows) + 1
         (dst / "frames" / f"{number:06d}.jpg").write_bytes(jpeg.tobytes())
         sizes.append(len(jpeg))
-        rows.append((number, round(float(t), 4), float(np.interp(t, pose_t, pose_heading))))
+        rows.append((number, round(float(t), 4), float(np.interp(t, pose_t, pose_heading)),
+                     float(np.interp(t, pose_t, pose_pitch))))
     video.release()
     if not rows:
         raise SystemExit("no frames converted")
@@ -90,9 +99,9 @@ def convert(src: Path, dst: Path, fps: float, jpeg_quality: int, out_w: int = OU
     start = rows[0][2]
     with open(dst / "frames.csv", "w", newline="") as f:
         out = csv.writer(f)
-        out.writerow(["index", "t", "heading_deg"])
-        for number, t, heading in rows:
-            out.writerow([number, t, round(heading - start, 3)])
+        out.writerow(["index", "t", "heading_deg", "pitch_down_deg"])
+        for number, t, heading, pitch in rows:
+            out.writerow([number, t, round(heading - start, 3), round(pitch, 2)])
 
     scale = out_w / IPHONE_W  # The crop keeps the full width, so only the resize scales fx.
     fx = IPHONE_FX * scale

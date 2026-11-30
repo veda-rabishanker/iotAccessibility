@@ -23,10 +23,22 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "detector"))
 import yolo  # noqa: E402
 from sightings import CameraGeometry, Fix, SightingReporter  # noqa: E402
-from vocab import WALK  # noqa: E402
+from vocab import WALK, WALK_PROMPTS, Vocabulary  # noqa: E402
 from yolo import letterbox, predictions_to_boxes  # noqa: E402 (after sys.path)
 
 WEIGHTS = HERE / "detector" / "weights" / "yoloe26n_walk.onnx"
+
+
+def vocab_for(weights: Path) -> Vocabulary:
+    """Class meanings for an exported model, from its prompt file. Prompts beyond Strider's
+    list (extra wordings like "metal bollard") count as poles."""
+    prompt_file = weights.with_suffix(".json")
+    if not prompt_file.exists():
+        return WALK
+    prompts = json.loads(prompt_file.read_text())["prompts"]
+    meaning = dict(WALK_PROMPTS)
+    infos = [meaning.get(p, meaning["pole"]) for p in prompts]
+    return Vocabulary(weights.stem, dict(enumerate(infos)), len(prompts))
 
 
 def gps_track(path: Path) -> np.ndarray:
@@ -58,56 +70,65 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("clip", type=Path)
     parser.add_argument("--gps", type=Path, required=True)
-    parser.add_argument("--pitch", type=float, default=25.0, help="camera tilt down, degrees")
+    parser.add_argument("--pitch", type=float, default=None,
+                        help="camera tilt down, degrees; default: per frame from frames.csv if present, else 10")
     parser.add_argument("--height", type=float, default=1.3, help="camera height, metres")
+    parser.add_argument("--weights", type=Path, default=WEIGHTS, help="exported YOLOE .onnx (with its .json)")
+    parser.add_argument("--out", default="reports", help="output name for the .json and .jpg")
     args = parser.parse_args()
 
     meta = json.loads((args.clip / "meta.json").read_text())
     rows = list(csv.DictReader(open(args.clip / "frames.csv")))
     gps = gps_track(args.gps)
     camera = CameraGeometry(width=meta["width"], height=meta["height"], fx=meta["fx"],
-                            camera_height_m=args.height, pitch_down_deg=args.pitch)
-    session = ort.InferenceSession(str(WEIGHTS), providers=["CPUExecutionProvider"])
+                            camera_height_m=args.height, pitch_down_deg=args.pitch or 10.0)
+    vocab = vocab_for(args.weights)
+    session = ort.InferenceSession(str(args.weights), providers=["CPUExecutionProvider"])
     name = session.get_inputs()[0].name
     reporter = SightingReporter("advio-test", camera=camera)
     yolo.CONFIDENCE_MIN = 0.2  # Mapping keeps low-scoring static boxes; see sightings.py.
     start = datetime(2018, 1, 1, tzinfo=timezone.utc)
-    heading, reports, crops = None, [], []
+    heading, reports, crops, seen = None, [], [], {}
     for row in rows:
         t = float(row["t"])
+        pitch = args.pitch if args.pitch is not None else float(row.get("pitch_down_deg") or 10.0)
+        reporter.camera = CameraGeometry(width=meta["width"], height=meta["height"], fx=meta["fx"],
+                                         camera_height_m=args.height, pitch_down_deg=pitch)
         frame = cv2.imread(str(args.clip / "frames" / f"{int(row['index']):06d}.jpg"))
+        seen[t] = frame
+        for old in [k for k in seen if k < t - 10]:
+            del seen[old]
         boxed = letterbox(frame)
         rgb = cv2.cvtColor(boxed.image, cv2.COLOR_BGR2RGB)
         tensor = (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
-        boxes = predictions_to_boxes(session.run(None, {name: tensor})[0], boxed, WALK)
+        boxes = predictions_to_boxes(session.run(None, {name: tensor})[0], boxed, vocab)
         fix, heading = fix_at(gps, t, heading)
         for report in reporter.update(boxes, t, fix, seen_at=start + timedelta(seconds=t)):
-            report["frame"] = int(row["index"])
+            report["frame"] = int(row["index"])  # Extra fields for checking; not uploaded.
             report["t"] = round(t, 1)
             reports.append(report)
-            match = max((b for b in boxes if _kind_ok(b.class_name, report)), key=lambda b: b.confidence)
+            match, when, rel = reporter.last_view
+            tile = seen.get(when, frame).copy()  # The nearest view, which placed it.
             x0, y0, x1, y1 = (int(v) for v in (match.x0, match.y0, match.x1, match.y1))
-            tile = frame.copy()
-            cv2.rectangle(tile, (x0, y0), (x1, y1), (0, 255, 255), 2)
-            cv2.putText(tile, f"{report['label']} {report['side']} t={t:.0f}s", (4, 16), 0, 0.5, (0, 255, 255), 1)
-            crops.append(tile)
-    (args.clip / "reports.json").write_text(json.dumps(reports, indent=2))
+            cv2.rectangle(tile, (x0, y0), (x1, y1), (0, 255, 255), 3)
+            report["distanceM"] = round(rel.distance_m, 1)
+            cv2.rectangle(tile, (0, 0), (tile.shape[1], 30), (0, 0, 0), -1)
+            cv2.putText(tile, f"{len(reports)}: {report['label']} {report['side']} ~{rel.distance_m:.0f} m",
+                        (6, 22), 0, tile.shape[1] / 900, (0, 255, 255), 2)
+            crops.append(cv2.resize(tile, (320, 240)))
+    (args.clip / f"{args.out}.json").write_text(json.dumps(reports, indent=2))
     if crops:
-        cols = 3
+        cols = 5
         while len(crops) % cols:
             crops.append(np.zeros_like(crops[0]))
         grid = np.vstack([np.hstack(crops[i:i + cols]) for i in range(0, len(crops), cols)])
-        cv2.imwrite(str(args.clip / "reports.jpg"), grid)
+        cv2.imwrite(str(args.clip / f"{args.out}.jpg"), grid)
     by_kind: dict[str, int] = {}
     for r in reports:
         by_kind[r["kind"]] = by_kind.get(r["kind"], 0) + 1
     minutes = (float(rows[-1]["t"]) - float(rows[0]["t"])) / 60
     print(json.dumps({"reports": len(reports), "per_minute": round(len(reports) / minutes, 1), "by_kind": by_kind}))
 
-
-def _kind_ok(class_name: str, report: dict) -> bool:
-    from sightings import MAPPABLE
-    return class_name in MAPPABLE and MAPPABLE[class_name][0] == report["kind"]
 
 
 if __name__ == "__main__":

@@ -140,3 +140,23 @@ def test_report_lands_ahead_in_the_walking_direction():
 def test_offset_and_distance_agree():
     lat, lng = offset_lat_lng(30.0, -97.0, 45.0, 100.0)
     assert distance_m((30.0, -97.0), (lat, lng)) == pytest.approx(100.0, rel=1e-3)
+
+
+def test_far_objects_wait_for_a_close_enough_view_before_reporting():
+    # Walking up to a pole: its box grows downward a few pixels per frame.
+    reporter = SightingReporter("d")
+    reports, when = [], []
+    for i in range(40):
+        bottom = 30 + 5 * i  # starts above the horizon (y=120 minus the tilt), ends near the feet
+        out = reporter.update([box(y0=bottom - 60, y1=bottom)], i / FPS, FIX, seen_at=SEEN)
+        if out:
+            reports += out
+            when.append(bottom)
+    assert len(reports) == 1  # one pole, reported once
+    place = relative_position(box(y1=when[0]), "pole", CAM)
+    assert place.measured and place.distance_m <= 8.0
+
+
+def test_overhead_branches_report_without_a_ground_contact():
+    branch = box("branch", y0=0, y1=50)
+    assert len(run(SightingReporter("d"), [[branch]] * 12)) == 1
