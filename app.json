@@ -37,6 +37,12 @@
             "usesCleartextTraffic": true
           }
         }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Strider uses your location to show obstacles near you and to tag obstacles you report."
+        }
       ]
     ],
     "experiments": {
