@@ -23,7 +23,7 @@ import numpy as np
 # ADVIO world frame: y is up (the walk stays at y ~ 0). Phone frame: the rear camera looks
 # along -z (checked against the walking direction and the Kalibr camera-to-IMU transform).
 CAMERA_FORWARD = np.array([0.0, 0.0, -1.0])
-OUT_W, OUT_H = 320, 240
+OUT_W, OUT_H = 320, 240  # QVGA, the live stream size; --width 640 gives VGA
 # iPhone intrinsics for sequences 20-23 (ADVIO calibration/iphone-04.yaml): fx at 720 px wide.
 IPHONE_FX = 1081.1
 IPHONE_W = 720
@@ -51,15 +51,15 @@ def headings_deg(quats: np.ndarray) -> np.ndarray:
     return np.degrees(np.unwrap(angle))
 
 
-def esp_crop(frame: np.ndarray) -> np.ndarray:
-    """Centre-crop a portrait frame to landscape 4:3 and shrink it to 320x240."""
+def esp_crop(frame: np.ndarray, out_w: int = OUT_W) -> np.ndarray:
+    """Centre-crop a portrait frame to landscape 4:3 and shrink it (320x240 by default)."""
     h, w = frame.shape[:2]
     crop_h = w * 3 // 4
     top = (h - crop_h) // 2
-    return cv2.resize(frame[top:top + crop_h], (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)
+    return cv2.resize(frame[top:top + crop_h], (out_w, out_w * 3 // 4), interpolation=cv2.INTER_AREA)
 
 
-def convert(src: Path, dst: Path, fps: float, jpeg_quality: int) -> dict:
+def convert(src: Path, dst: Path, fps: float, jpeg_quality: int, out_w: int = OUT_W) -> dict:
     poses = np.loadtxt(src / "ground-truth" / "pose.csv", delimiter=",")
     pose_t, pose_heading = poses[:, 0], headings_deg(poses[:, 4:8])
     frame_times = np.loadtxt(src / "iphone" / "frames.csv", delimiter=",")[:, 0]
@@ -75,7 +75,7 @@ def convert(src: Path, dst: Path, fps: float, jpeg_quality: int) -> dict:
         if t < next_t or t > pose_t[-1]:
             continue
         next_t += 1.0 / fps
-        small = esp_crop(frame)
+        small = esp_crop(frame, out_w)
         ok, jpeg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
         if not ok:
             continue
@@ -94,17 +94,17 @@ def convert(src: Path, dst: Path, fps: float, jpeg_quality: int) -> dict:
         for number, t, heading in rows:
             out.writerow([number, t, round(heading - start, 3)])
 
-    scale = OUT_W / IPHONE_W  # The crop keeps the full width, so only the resize scales fx.
+    scale = out_w / IPHONE_W  # The crop keeps the full width, so only the resize scales fx.
     fx = IPHONE_FX * scale
     meta = {
         "source": f"ADVIO {src.name} (Cortes et al., ECCV 2018), CC BY-NC 4.0",
         "frames": len(rows),
         "fps": fps,
         "seconds": round(rows[-1][1] - rows[0][1], 1),
-        "width": OUT_W,
-        "height": OUT_H,
+        "width": out_w,
+        "height": out_w * 3 // 4,
         "fx": round(fx, 1),
-        "horizontal_fov_deg": round(math.degrees(2 * math.atan(OUT_W / 2 / fx)), 1),
+        "horizontal_fov_deg": round(math.degrees(2 * math.atan(out_w / 2 / fx)), 1),
         "jpeg_quality": jpeg_quality,
         "mean_jpeg_bytes": int(np.mean(sizes)),
         "heading": "degrees, positive = turned right, relative to the first frame",
@@ -120,8 +120,10 @@ def main() -> None:
     parser.add_argument("--fps", type=float, default=6.0, help="frames per second to keep (ESP streams ~5-7)")
     parser.add_argument("--jpeg-quality", type=int, default=40,
                         help="OpenCV JPEG quality; ~40 gives frames about as small as the ESP's QVGA q15")
+    parser.add_argument("--width", type=int, default=OUT_W, choices=(320, 640),
+                        help="320 = QVGA (live stream), 640 = VGA (sharper, slower)")
     args = parser.parse_args()
-    print(json.dumps(convert(args.src, args.dst, args.fps, args.jpeg_quality), indent=2))
+    print(json.dumps(convert(args.src, args.dst, args.fps, args.jpeg_quality, args.width), indent=2))
 
 
 if __name__ == "__main__":

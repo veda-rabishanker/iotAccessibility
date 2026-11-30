@@ -1,0 +1,114 @@
+"""Run detection, tracking and the sighting reporter over an ESP-like clip and show what
+would be uploaded to the community map. A sanity check on real footage, not a score.
+
+    python tools/try_sightings.py datasets/advio-esp/advio-22 --gps datasets/advio/advio-22/iphone/platform-locations.csv
+
+Writes reports.json and reports.jpg (each reported box, cropped from its frame) into the
+clip folder.
+"""
+
+import argparse
+import csv
+import json
+import math
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import cv2
+import numpy as np
+import onnxruntime as ort
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE / "detector"))
+import yolo  # noqa: E402
+from sightings import CameraGeometry, Fix, SightingReporter  # noqa: E402
+from vocab import WALK  # noqa: E402
+from yolo import letterbox, predictions_to_boxes  # noqa: E402 (after sys.path)
+
+WEIGHTS = HERE / "detector" / "weights" / "yoloe26n_walk.onnx"
+
+
+def gps_track(path: Path) -> np.ndarray:
+    """(t, lat, lng, accuracy_m) rows from an ADVIO platform-locations.csv."""
+    rows = [r for r in csv.reader(open(path)) if len(r) >= 4]
+    return np.array([[float(r[0]), float(r[1]), float(r[2]), float(r[3])] for r in rows])
+
+
+def fix_at(gps: np.ndarray, t: float, last_heading: float | None) -> tuple[Fix | None, float | None]:
+    if t < gps[0, 0] or t > gps[-1, 0]:
+        return None, last_heading
+    lat = float(np.interp(t, gps[:, 0], gps[:, 1]))
+    lng = float(np.interp(t, gps[:, 0], gps[:, 2]))
+    acc = float(np.interp(t, gps[:, 0], gps[:, 3]))
+    # Walking direction from where GPS puts us 6 s apart; keep the last one when standing.
+    lat0 = float(np.interp(t - 6, gps[:, 0], gps[:, 1]))
+    lng0 = float(np.interp(t - 6, gps[:, 0], gps[:, 2]))
+    d_north = (lat - lat0) * 111_320
+    d_east = (lng - lng0) * 111_320 * math.cos(math.radians(lat))
+    heading = last_heading
+    if math.hypot(d_north, d_east) > 3:
+        heading = math.degrees(math.atan2(d_east, d_north)) % 360
+    if heading is None:
+        return None, None
+    return Fix(lat=lat, lng=lng, accuracy_m=acc, heading_deg=heading), heading
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("clip", type=Path)
+    parser.add_argument("--gps", type=Path, required=True)
+    parser.add_argument("--pitch", type=float, default=25.0, help="camera tilt down, degrees")
+    parser.add_argument("--height", type=float, default=1.3, help="camera height, metres")
+    args = parser.parse_args()
+
+    meta = json.loads((args.clip / "meta.json").read_text())
+    rows = list(csv.DictReader(open(args.clip / "frames.csv")))
+    gps = gps_track(args.gps)
+    camera = CameraGeometry(width=meta["width"], height=meta["height"], fx=meta["fx"],
+                            camera_height_m=args.height, pitch_down_deg=args.pitch)
+    session = ort.InferenceSession(str(WEIGHTS), providers=["CPUExecutionProvider"])
+    name = session.get_inputs()[0].name
+    reporter = SightingReporter("advio-test", camera=camera)
+    yolo.CONFIDENCE_MIN = 0.2  # Mapping keeps low-scoring static boxes; see sightings.py.
+    start = datetime(2018, 1, 1, tzinfo=timezone.utc)
+    heading, reports, crops = None, [], []
+    for row in rows:
+        t = float(row["t"])
+        frame = cv2.imread(str(args.clip / "frames" / f"{int(row['index']):06d}.jpg"))
+        boxed = letterbox(frame)
+        rgb = cv2.cvtColor(boxed.image, cv2.COLOR_BGR2RGB)
+        tensor = (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
+        boxes = predictions_to_boxes(session.run(None, {name: tensor})[0], boxed, WALK)
+        fix, heading = fix_at(gps, t, heading)
+        for report in reporter.update(boxes, t, fix, seen_at=start + timedelta(seconds=t)):
+            report["frame"] = int(row["index"])
+            report["t"] = round(t, 1)
+            reports.append(report)
+            match = max((b for b in boxes if _kind_ok(b.class_name, report)), key=lambda b: b.confidence)
+            x0, y0, x1, y1 = (int(v) for v in (match.x0, match.y0, match.x1, match.y1))
+            tile = frame.copy()
+            cv2.rectangle(tile, (x0, y0), (x1, y1), (0, 255, 255), 2)
+            cv2.putText(tile, f"{report['label']} {report['side']} t={t:.0f}s", (4, 16), 0, 0.5, (0, 255, 255), 1)
+            crops.append(tile)
+    (args.clip / "reports.json").write_text(json.dumps(reports, indent=2))
+    if crops:
+        cols = 3
+        while len(crops) % cols:
+            crops.append(np.zeros_like(crops[0]))
+        grid = np.vstack([np.hstack(crops[i:i + cols]) for i in range(0, len(crops), cols)])
+        cv2.imwrite(str(args.clip / "reports.jpg"), grid)
+    by_kind: dict[str, int] = {}
+    for r in reports:
+        by_kind[r["kind"]] = by_kind.get(r["kind"], 0) + 1
+    minutes = (float(rows[-1]["t"]) - float(rows[0]["t"])) / 60
+    print(json.dumps({"reports": len(reports), "per_minute": round(len(reports) / minutes, 1), "by_kind": by_kind}))
+
+
+def _kind_ok(class_name: str, report: dict) -> bool:
+    from sightings import MAPPABLE
+    return class_name in MAPPABLE and MAPPABLE[class_name][0] == report["kind"]
+
+
+if __name__ == "__main__":
+    main()

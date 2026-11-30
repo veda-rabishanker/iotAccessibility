@@ -1,0 +1,226 @@
+"""Turn detector tracks into obstacle sightings for the community map.
+
+The map (docs/superpowers/specs/2026-11-30-community-obstacle-map.md) stores obstacles
+that stay put: poles, cones and barriers, low branches, bins on the sidewalk. This module
+is the camera side of that seam. It decides which tracked boxes are worth reporting,
+waits until one has been seen steadily, works out roughly where it is, and builds a
+report shaped exactly like the app's ``ObstacleSighting``.
+
+Movers (cars, bikes, people, dogs, scooters, open car doors) are never mapped: they are
+gone by the time anyone else walks past.
+
+Position: the bearing comes from the box's horizontal position and the lens focal
+length; the distance from where the box meets the ground, using the camera's height and
+downward tilt (Depth Anything only gives relative depth). GPS error (5-10 m) dominates
+either way, so metre-level precision is not the goal.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from policy import Box
+
+# Detector class -> (map kind, speakable label). Classes not listed are never mapped.
+MAPPABLE: dict[str, tuple[str, str]] = {
+    "pole": ("pole", "Pole"),
+    "hydrant": ("pole", "Fire hydrant"),
+    "barrier": ("barrier", "Barrier"),
+    "bin": ("blocked-sidewalk", "Bin on the sidewalk"),
+    "branch": ("overhead", "Low branch"),
+}
+
+# The open-vocabulary detector scores real poles and bins at only 0.15-0.6 and finds a
+# given one in some frames but not others (checked on ADVIO street footage), so mapping
+# keeps low-scoring static boxes and relies on repeat sightings instead of a high cut-off.
+MIN_BOX_CONFIDENCE = 0.2
+# An object must be seen this many times, over at least this long, with these scores.
+MIN_HITS = 3
+MIN_SECONDS = 1.0
+MIN_MEAN_CONFIDENCE = 0.25
+MIN_BEST_CONFIDENCE = 0.3
+# A detection joins an earlier one of the same class if it is this close (fraction of the
+# frame width; things drift outward as you walk up to them) and it was seen this recently.
+MATCH_FRACTION = 0.2
+GAP_SECONDS = 2.0
+# Do not report the same kind again within this distance and time (one walk past a pole).
+DEDUPE_METRES = 10.0
+DEDUPE_SECONDS = 120.0
+# Distance guesses: clamp to what a chest camera can place, default when it cannot.
+MIN_DISTANCE_M = 1.0
+MAX_DISTANCE_M = 15.0
+DEFAULT_DISTANCE_M = 4.0
+OVERHEAD_DISTANCE_M = 3.0
+# Within this many degrees of straight ahead counts as "ahead".
+AHEAD_DEG = 10.0
+EARTH_M_PER_DEG_LAT = 111_320.0
+
+
+@dataclass(frozen=True)
+class CameraGeometry:
+    """Where the camera sits and how it sees. Defaults: a chest-height collar camera
+    tilted slightly down, ESP32-CAM QVGA with its stock lens (~55 degrees across)."""
+
+    width: int = 320
+    height: int = 240
+    fx: float = 307.0  # pixels; width / 2 / tan(hfov / 2)
+    camera_height_m: float = 1.3
+    pitch_down_deg: float = 10.0
+
+
+@dataclass(frozen=True)
+class Relative:
+    """Where an obstacle is from the walker: degrees right of straight ahead, metres."""
+
+    bearing_deg: float
+    distance_m: float
+    side: str  # "left", "ahead" or "right"
+
+
+def relative_position(box: Box, kind: str, cam: CameraGeometry) -> Relative:
+    cx = (box.x0 + box.x1) / 2
+    bearing = math.degrees(math.atan2(cx - cam.width / 2, cam.fx))
+    if kind == "overhead":
+        distance = OVERHEAD_DISTANCE_M
+    else:
+        # Angle below the horizon of the box's bottom edge, where it meets the ground.
+        below = cam.pitch_down_deg + math.degrees(math.atan2(box.y1 - cam.height / 2, cam.fx))
+        if below > 2.0:
+            distance = cam.camera_height_m / math.tan(math.radians(below))
+        else:
+            distance = DEFAULT_DISTANCE_M  # Bottom at or above the horizon: can't tell.
+        distance = min(MAX_DISTANCE_M, max(MIN_DISTANCE_M, distance))
+    side = "ahead" if abs(bearing) <= AHEAD_DEG else ("right" if bearing > 0 else "left")
+    return Relative(bearing_deg=bearing, distance_m=distance, side=side)
+
+
+def offset_lat_lng(lat: float, lng: float, bearing_deg: float, metres: float) -> tuple[float, float]:
+    """Move ``metres`` from (lat, lng) along a compass bearing (0 = north, 90 = east)."""
+    b = math.radians(bearing_deg)
+    d_north = metres * math.cos(b)
+    d_east = metres * math.sin(b)
+    new_lat = lat + d_north / EARTH_M_PER_DEG_LAT
+    new_lng = lng + d_east / (EARTH_M_PER_DEG_LAT * math.cos(math.radians(lat)))
+    return new_lat, new_lng
+
+
+def distance_m(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Approximate ground distance between two (lat, lng) points, fine at street scale."""
+    d_north = (b[0] - a[0]) * EARTH_M_PER_DEG_LAT
+    d_east = (b[1] - a[1]) * EARTH_M_PER_DEG_LAT * math.cos(math.radians((a[0] + b[0]) / 2))
+    return math.hypot(d_north, d_east)
+
+
+@dataclass(frozen=True)
+class Fix:
+    """The phone's position and walking direction when a frame was seen."""
+
+    lat: float
+    lng: float
+    accuracy_m: float
+    heading_deg: float  # compass bearing of the walking direction, 0 = north
+
+
+@dataclass
+class _Candidate:
+    class_name: str
+    first_seen: float
+    last_seen: float
+    centre: tuple[float, float]
+    hits: int = 0
+    confidence_sum: float = 0.0
+    best_confidence: float = 0.0
+    best_box: Box | None = None
+    reported: bool = False
+
+
+@dataclass
+class SightingReporter:
+    """Feed it every frame's detector boxes with the phone's fix; it returns reports to upload.
+
+    It does its own matching rather than using the live tracker: mapping can wait a second
+    and must tolerate an object dropping out of a few frames. Each report is a dict shaped
+    like the app's ``ObstacleSighting`` (camelCase keys), ready for
+    ``ObstacleMap.reportSighting``.
+    """
+
+    device_id: str
+    camera: CameraGeometry = field(default_factory=CameraGeometry)
+    _candidates: list[_Candidate] = field(default_factory=list)
+    _recent: list[tuple[str, tuple[float, float], float]] = field(default_factory=list)
+
+    def update(self, boxes: list[Box], now: float, fix: Fix | None,
+               seen_at: datetime | None = None) -> list[dict]:
+        self._candidates = [c for c in self._candidates if now - c.last_seen <= GAP_SECONDS]
+        self._recent = [r for r in self._recent if now - r[2] <= DEDUPE_SECONDS]
+        limit = MATCH_FRACTION * self.camera.width
+        taken: set[int] = set()
+        reports: list[dict] = []
+        for box in sorted(boxes, key=lambda b: -b.confidence):
+            if box.class_name not in MAPPABLE or box.mover or box.confidence < MIN_BOX_CONFIDENCE:
+                continue
+            centre = ((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2)
+            match = None
+            for i, cand in enumerate(self._candidates):
+                if i in taken or cand.class_name != box.class_name:
+                    continue
+                gap = math.dist(centre, cand.centre)
+                if gap <= limit and (match is None or gap < math.dist(centre, self._candidates[match].centre)):
+                    match = i
+            if match is None:
+                self._candidates.append(_Candidate(box.class_name, now, now, centre))
+                match = len(self._candidates) - 1
+            taken.add(match)
+            cand = self._candidates[match]
+            cand.last_seen, cand.centre = now, centre
+            cand.hits += 1
+            cand.confidence_sum += box.confidence
+            cand.best_confidence = max(cand.best_confidence, box.confidence)
+            # The biggest box is the closest view, which places it best.
+            if cand.best_box is None or _area(box) > _area(cand.best_box):
+                cand.best_box = box
+            report = self._maybe_report(cand, now, fix, seen_at)
+            if report:
+                reports.append(report)
+        return reports
+
+    def _maybe_report(self, cand: _Candidate, now: float, fix: Fix | None,
+                      seen_at: datetime | None) -> dict | None:
+        if cand.reported or fix is None:
+            return None
+        if (cand.hits < MIN_HITS or now - cand.first_seen < MIN_SECONDS
+                or cand.confidence_sum / cand.hits < MIN_MEAN_CONFIDENCE
+                or cand.best_confidence < MIN_BEST_CONFIDENCE):
+            return None
+        cand.reported = True
+        report = self._build(cand, fix, seen_at or datetime.now(timezone.utc))
+        spot = (report["location"]["lat"], report["location"]["lng"])
+        if any(kind == report["kind"] and distance_m(spot, where) <= DEDUPE_METRES
+               for kind, where, _t in self._recent):
+            return None
+        self._recent.append((report["kind"], spot, now))
+        return report
+
+    def _build(self, cand: _Candidate, fix: Fix, seen_at: datetime) -> dict:
+        kind, label = MAPPABLE[cand.class_name]
+        rel = relative_position(cand.best_box, kind, self.camera)
+        lat, lng = offset_lat_lng(fix.lat, fix.lng, fix.heading_deg + rel.bearing_deg, rel.distance_m)
+        # Placement error grows with distance; combine it with the GPS error.
+        accuracy = math.hypot(fix.accuracy_m, 0.3 * rel.distance_m)
+        return {
+            "kind": kind,
+            "label": label,
+            "location": {"lat": round(lat, 7), "lng": round(lng, 7)},
+            "accuracyM": round(accuracy, 1),
+            "side": rel.side,
+            "confidence": round(cand.confidence_sum / cand.hits, 2),
+            "seenAt": seen_at.isoformat().replace("+00:00", "Z"),
+            "deviceId": self.device_id,
+            "source": "camera",
+        }
+
+
+def _area(box: Box) -> float:
+    return max(0.0, box.x1 - box.x0) * max(0.0, box.y1 - box.y0)
