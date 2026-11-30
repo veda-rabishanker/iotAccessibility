@@ -94,6 +94,29 @@ static bool start_softap(const char *reason) {
   return true;
 }
 
+// Says why the join failed and lists what the board can see, so a hidden, 5 GHz-only
+// or misspelled network shows up on the serial monitor.
+static void report_join_failure() {
+  wl_status_t status = WiFi.status();
+  const char *why = status == WL_NO_SSID_AVAIL   ? "network not found"
+                    : status == WL_CONNECT_FAILED ? "rejected (usually a wrong password)"
+                    : status == WL_DISCONNECTED   ? "disconnected (often a wrong password)"
+                                                  : "timed out";
+  Serial.printf("Join status %d: %s\n", (int)status, why);
+  Serial.printf("Looking for \"%s\" (%u chars)\n", WIFI_SSID, (unsigned)strlen(WIFI_SSID));
+  WiFi.setAutoReconnect(false);  // A pending reconnect makes the scan fail (-2).
+  WiFi.disconnect();
+  delay(200);
+  int count = WiFi.scanNetworks();
+  Serial.printf("Networks seen: %d\n", count);
+  for (int i = 0; i < count; i++) {
+    String ssid = WiFi.SSID(i);
+    Serial.printf("  %s\"%s\" %d dBm ch %d\n", ssid == WIFI_SSID ? "MATCH " : "", ssid.c_str(), WiFi.RSSI(i),
+                  WiFi.channel(i));
+  }
+  WiFi.scanDelete();
+}
+
 static bool start_wifi() {
   WiFi.persistent(false);
   if (WIFI_SSID[0] == '\0') {
@@ -113,6 +136,7 @@ static bool start_wifi() {
     delay(250);
   }
   if (WiFi.status() != WL_CONNECTED) {
+    report_join_failure();
     return start_softap("Join failed; falling back to Strider-CAM hotspot");
   }
   format_ip(WiFi.localIP());
@@ -206,16 +230,30 @@ static bool send_all(int fd, const void *data, size_t len) {
 // on delayed ACKs. TCP_NODELAY sends each write at once.
 static esp_err_t stream_handler(httpd_req_t *req) {
   int fd = httpd_req_to_sockfd(req);
+  char ua[96] = "";
+  httpd_req_get_hdr_value_str(req, "User-Agent", ua, sizeof(ua));
+  Serial.printf("Stream viewer connected (%s): %s\n", req->uri, ua[0] ? ua : "(no user agent)");
+  unsigned long opened = millis();
+  unsigned total_frames = 0;
   int one = 1;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
-  static const char HEADER[] =
-      "HTTP/1.1 200 OK\r\n"
-      "Content-Type: multipart/x-mixed-replace;boundary=frame\r\n"
-      "Access-Control-Allow-Origin: *\r\n"
-      "Cache-Control: no-cache\r\n"
-      "Connection: close\r\n\r\n";
-  if (!send_all(fd, HEADER, sizeof(HEADER) - 1)) {
+  // /stream?raw=1 sends the same bytes labelled as plain binary. iOS splits a
+  // multipart/x-mixed-replace response into separate responses, which breaks the app's
+  // fetch() reader (it hangs up after one frame); browsers keep the multipart type.
+  char query[32] = "";
+  char raw[4] = "";
+  bool raw_mode = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+                  httpd_query_key_value(query, "raw", raw, sizeof(raw)) == ESP_OK && raw[0] == '1';
+  char header[192];
+  int header_len = snprintf(header, sizeof(header),
+                            "HTTP/1.1 200 OK\r\n"
+                            "Content-Type: %s\r\n"
+                            "Access-Control-Allow-Origin: *\r\n"
+                            "Cache-Control: no-cache\r\n"
+                            "Connection: close\r\n\r\n",
+                            raw_mode ? "application/octet-stream" : "multipart/x-mixed-replace;boundary=frame");
+  if (!send_all(fd, header, header_len)) {
     return ESP_FAIL;
   }
 
@@ -223,8 +261,11 @@ static esp_err_t stream_handler(httpd_req_t *req) {
   unsigned long window_start = millis();
   unsigned frames = 0;
   size_t bytes = 0;
+  unsigned long capture_ms = 0, send_ms = 0;  // Where the time goes: camera vs Wi-Fi.
   while (true) {
+    unsigned long t0 = millis();
     camera_fb_t *fb = esp_camera_fb_get();
+    capture_ms += millis() - t0;
     if (!fb) {
       Serial.println("Camera capture failed");
       break;
@@ -232,20 +273,27 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     int n = snprintf(part, sizeof(part),
                      "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
                      (unsigned)fb->len);
+    unsigned long t1 = millis();
     bool ok = send_all(fd, part, n) && send_all(fd, fb->buf, fb->len);
+    send_ms += millis() - t1;
     frames++;
+    total_frames++;
     bytes += fb->len;
     esp_camera_fb_return(fb);
     if (!ok) {
+      Serial.printf("Stream viewer left after %lu ms, %u frames\n", millis() - opened, total_frames);
       break;  // Viewer went away.
     }
     unsigned long elapsed = millis() - window_start;
     if (elapsed >= 5000) {
-      Serial.printf("Stream: %.1f fps, %u KB/s, %s q%d\n", frames * 1000.0f / elapsed,
-                    (unsigned)(bytes / elapsed), g_framesize, g_quality);
+      Serial.printf("Stream: %.1f fps, %u KB/s, %s q%d, per frame: capture %lu ms, send %lu ms, %u B, RSSI %d\n",
+                    frames * 1000.0f / elapsed, (unsigned)(bytes / elapsed), g_framesize, g_quality,
+                    capture_ms / frames, send_ms / frames, (unsigned)(bytes / frames), WiFi.RSSI());
       window_start = millis();
       frames = 0;
       bytes = 0;
+      capture_ms = 0;
+      send_ms = 0;
     }
   }
   return ESP_FAIL;  // We wrote the response ourselves; tell the server to close the socket.
