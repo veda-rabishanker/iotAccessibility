@@ -21,6 +21,16 @@ The camera module has no USB connector. Use a USB-serial adapter (FTDI or simila
 - After upload succeeds, disconnect GPIO0 from GND and press **RST**. GPIO0 is also the camera clock, so it must be free when the sketch runs.
 - Open the Serial Monitor at **115200**. It prints the IP and the stream URL.
 
+## Camera clock
+
+The sketch runs the camera at **8 MHz** (`XCLK_MHZ`), not the usual 20 MHz. At 20 MHz the camera's clock and data lines disturb this board's Wi-Fi: with the camera on, it sent ~12-25 KB/s; with it off, ~1 MB/s. Measured from a laptop over an iPhone hotspot, on a phone charger:
+
+| | 20 MHz | 8 MHz |
+|---|---|---|
+| QVGA stream | 9.6 fps, gaps up to 1.2 s | 19.9 fps, worst gap 0.14 s |
+| VGA stream | 4.3 fps, gaps up to 0.9 s | 10.0 fps, worst gap 0.15 s |
+| 1 MB plain data, camera on | 12 KB/s | 346 KB/s |
+
 ## Power
 
 Give the board a solid **5 V, 1 A** supply. The camera plus Wi-Fi draw current spikes that a laptop USB port does not hold: on one, this board streamed **3–6 fps (~25 KB/s)**; on a 1 A phone charger, **12–22 fps**, with the same firmware. Starved, the board still connects and answers `/status`, so it looks like a Wi-Fi or app problem. A **470–1000 µF capacitor across 5V and GND** at the board smooths the spikes. On the collar, use a 5 V regulator or power-bank module rated for at least 1 A.

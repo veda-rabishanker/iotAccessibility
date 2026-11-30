@@ -51,6 +51,10 @@ static const uint16_t STREAM_PORT = 81;
 // streamed 3-6 fps (~25 KB/s); on a 1 A phone charger, 12-22 fps. Give it a solid 5 V supply
 // (and ideally 470-1000 uF across 5V/GND). Low TX power trims the spikes; the phone is close.
 static const wifi_power_t TX_POWER = WIFI_POWER_8_5dBm;
+// Camera clock. At 20 MHz the sensor's clock and data lines disturb the Wi-Fi radio on
+// this board (camera off: ~1 MB/s; camera on: ~12-25 KB/s). 8 MHz is the commonly reported
+// fix; it also lowers the sensor's own top frame rate, which Wi-Fi limits anyway.
+static const int XCLK_MHZ = 8;
 
 // Small frames stream fastest. QVGA is enough for the detector (it upsamples) and depth.
 static const framesize_t DEFAULT_SIZE = FRAMESIZE_QVGA;
@@ -188,7 +192,7 @@ static bool start_camera() {
   config.pin_sccb_scl = SIOC_GPIO_NUM;
   config.pin_pwdn = PWDN_GPIO_NUM;
   config.pin_reset = RESET_GPIO_NUM;
-  config.xclk_freq_hz = 20000000;
+  config.xclk_freq_hz = XCLK_MHZ * 1000000;
   config.pixel_format = PIXFORMAT_JPEG;
   // Buffers are sized for the frame size given here, so allocate for VGA and then drop
   // to the default size; /control can go back up to VGA without overflowing them.
@@ -214,6 +218,7 @@ static bool start_camera() {
   }
   sensor_t *sensor = esp_camera_sensor_get();
   sensor->set_framesize(sensor, DEFAULT_SIZE);
+  Serial.printf("Camera: xclk %d MHz\n", XCLK_MHZ);
   return true;
 }
 
