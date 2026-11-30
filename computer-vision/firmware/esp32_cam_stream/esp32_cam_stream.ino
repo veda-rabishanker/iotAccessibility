@@ -47,6 +47,10 @@ static const char *AP_SSID = "Strider-CAM";
 static const char *AP_PASSWORD = "strider-cam";
 static const unsigned long STA_TIMEOUT_MS = 20000;
 static const uint16_t STREAM_PORT = 81;
+// Wi-Fi sends in current spikes on top of the camera's draw. On a laptop USB port the board
+// streamed 3-6 fps (~25 KB/s); on a 1 A phone charger, 12-22 fps. Give it a solid 5 V supply
+// (and ideally 470-1000 uF across 5V/GND). Low TX power trims the spikes; the phone is close.
+static const wifi_power_t TX_POWER = WIFI_POWER_8_5dBm;
 
 // Small frames stream fastest. QVGA is enough for the detector (it upsamples) and depth.
 static const framesize_t DEFAULT_SIZE = FRAMESIZE_QVGA;
@@ -88,9 +92,10 @@ static bool start_softap(const char *reason) {
     Serial.println("SoftAP start failed");
     return false;
   }
+  WiFi.setTxPower(TX_POWER);
   format_ip(WiFi.softAPIP());
   g_mode = "ap";
-  Serial.printf("Hotspot %s password %s\n", AP_SSID, AP_PASSWORD);
+  Serial.printf("Hotspot %s password %s, TX power %.1f dBm\n", AP_SSID, AP_PASSWORD, WiFi.getTxPower() / 4.0f);
   return true;
 }
 
@@ -127,7 +132,7 @@ static bool start_wifi() {
   WiFi.setSleep(false);
   esp_wifi_set_ps(WIFI_PS_NONE);                      // No modem sleep: it delays every packet.
   esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);  // 20 MHz copes better with a busy 2.4 GHz band.
-  WiFi.setTxPower(WIFI_POWER_19_5dBm);
+  WiFi.setTxPower(TX_POWER);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
@@ -141,7 +146,9 @@ static bool start_wifi() {
   }
   format_ip(WiFi.localIP());
   g_mode = "sta";
-  Serial.printf("Signal: %d dBm, channel %d\n", WiFi.RSSI(), WiFi.channel());
+  WiFi.setTxPower(TX_POWER);  // Joining can reset it.
+  Serial.printf("Signal: %d dBm, channel %d, TX power %.1f dBm\n", WiFi.RSSI(), WiFi.channel(),
+                WiFi.getTxPower() / 4.0f);
   return true;
 }
 
@@ -299,6 +306,42 @@ static esp_err_t stream_handler(httpd_req_t *req) {
   return ESP_FAIL;  // We wrote the response ourselves; tell the server to close the socket.
 }
 
+// GET :81/speed sends 1 MB of filler through the same raw-socket path as the stream, with
+// no camera work, and logs the rate: a quick check of what the link can carry.
+static esp_err_t speed_handler(httpd_req_t *req) {
+  static const size_t TOTAL = 1024 * 1024;
+  static uint8_t chunk[4096];
+  // ?cam=off stops the camera first (until reboot) to see whether it slows the radio.
+  char query[32] = "";
+  char cam[8] = "";
+  if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+      httpd_query_key_value(query, "cam", cam, sizeof(cam)) == ESP_OK && strcmp(cam, "off") == 0) {
+    esp_camera_deinit();
+    Serial.println("Speed test: camera stopped until reboot");
+  }
+  int fd = httpd_req_to_sockfd(req);
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  char header[160];
+  int header_len = snprintf(header, sizeof(header),
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                            "Content-Length: %u\r\nConnection: close\r\n\r\n",
+                            (unsigned)TOTAL);
+  if (!send_all(fd, header, header_len)) {
+    return ESP_FAIL;
+  }
+  memset(chunk, 'x', sizeof(chunk));
+  unsigned long started = millis();
+  size_t sent = 0;
+  while (sent < TOTAL && send_all(fd, chunk, sizeof(chunk))) {
+    sent += sizeof(chunk);
+  }
+  unsigned long elapsed = millis() - started;
+  Serial.printf("Speed test: %u KB in %lu ms = %lu KB/s\n", (unsigned)(sent / 1024), elapsed,
+                elapsed ? (unsigned long)(sent / elapsed) : 0);
+  return ESP_FAIL;  // We wrote the response ourselves; close the socket.
+}
+
 static esp_err_t status_handler(httpd_req_t *req) {
   // Signal strength in dBm (closer to 0 is stronger); 0 when the camera is the hotspot.
   int rssi = (g_mode[0] == 's' && WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
@@ -379,6 +422,7 @@ static bool start_http() {
     return false;
   }
   add_route(stream, "/stream", stream_handler);
+  add_route(stream, "/speed", speed_handler);
   return true;
 }
 

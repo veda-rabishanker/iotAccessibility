@@ -21,6 +21,12 @@ The camera module has no USB connector. Use a USB-serial adapter (FTDI or simila
 - After upload succeeds, disconnect GPIO0 from GND and press **RST**. GPIO0 is also the camera clock, so it must be free when the sketch runs.
 - Open the Serial Monitor at **115200**. It prints the IP and the stream URL.
 
+## Power
+
+Give the board a solid **5 V, 1 A** supply. The camera plus Wi-Fi draw current spikes that a laptop USB port does not hold: on one, this board streamed **3–6 fps (~25 KB/s)**; on a 1 A phone charger, **12–22 fps**, with the same firmware. Starved, the board still connects and answers `/status`, so it looks like a Wi-Fi or app problem. A **470–1000 µF capacitor across 5V and GND** at the board smooths the spikes. On the collar, use a 5 V regulator or power-bank module rated for at least 1 A.
+
+To check a setup, fetch `http://<camera>:81/speed` from a laptop on the same network (`curl -o /dev/null -w "%{speed_download}\n" ...`). It sends 1 MB with no camera work and logs the rate on Serial; `?cam=off` stops the camera first (until reboot), which shows what the link alone can do (~1 MB/s on this board).
+
 ## Wi-Fi
 
 **Hotspot.** Flash with no `config.h`, or with `WIFI_SSID` left empty. The board starts a SoftAP named `Strider-CAM`, password `strider-cam`, at **192.168.4.1**. Join that network from the PC.
@@ -55,6 +61,8 @@ Two servers, so a running stream never blocks status or control:
 | Port | Path | Response |
 | --- | --- | --- |
 | 81 | `/stream` | multipart MJPEG (`boundary=frame`), always the newest frame |
+| 81 | `/stream?raw=1` | The same bytes labelled `application/octet-stream`. The app uses this: iOS splits a multipart response into separate responses, which stalls `fetch()` after one frame. |
+| 81 | `/speed` | 1 MB of filler for a throughput check (see Power). `?cam=off` stops the camera first. |
 | 80 | `/status` | JSON `{"ok":true,"device":"strider","role":"cam","id":"3fa2","name":"strider-cam-3fa2.local","ip":"...","mode":"ap"\|"sta","framesize":"QVGA","quality":15,"stream_port":81,"rssi":-45}` |
 | 80 | `/control?size=QVGA&quality=15` | Changes resolution (`QQVGA`, `QVGA`, `HVGA`, `VGA`) and JPEG quality (4–63, lower is sharper and bigger) live; not saved across reboots. Returns `/status`. |
 
