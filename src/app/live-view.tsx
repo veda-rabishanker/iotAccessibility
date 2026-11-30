@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Image } from 'expo-image';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -78,6 +78,13 @@ function streamHtml(url: string): string {
     return -1;
   }
 
+  // Frames that arrived from the camera in the last second, so the app can show the rate.
+  var arrived = 0;
+  setInterval(function () {
+    window.ReactNativeWebView.postMessage('stat:' + arrived);
+    arrived = 0;
+  }, 1000);
+
   function parse() {
     for (;;) {
       var end = headerEnd(buf);
@@ -89,6 +96,7 @@ function streamHtml(url: string): string {
       if (buf.length < start + length) return;
       pending = buf.slice(start, start + length);  // Replaces any frame not yet shown.
       buf = buf.slice(start + length);
+      arrived++;
       showNext();
     }
   }
@@ -144,6 +152,12 @@ export default function LiveViewScreen() {
   const [frame, setFrame] = useState<{ key: string; uri: string } | null>(null);
   const frameUri = frame?.key === streamKey ? frame.uri : null;
 
+  // Frames per second: arriving from the camera (counted in the WebView) vs drawn on screen.
+  // If drawn is well below arriving, the app is the bottleneck; if both are low, the camera.
+  const shownCount = useRef(0);
+  const [rates, setRates] = useState<{ key: string; camera: number; shown: number } | null>(null);
+  const liveRates = rates?.key === streamKey ? rates : null;
+
   const statusText = (() => {
     if (manualUrl) {
       if (streamState === 'stopped') return `No video from ${manualUrl}`;
@@ -160,6 +174,11 @@ export default function LiveViewScreen() {
     const data = event.nativeEvent.data;
     if (data.startsWith('frame:')) {
       setFrame({ key: streamKey, uri: data.slice('frame:'.length) });
+      return;
+    }
+    if (data.startsWith('stat:')) {
+      setRates({ key: streamKey, camera: Number(data.slice('stat:'.length)) || 0, shown: shownCount.current });
+      shownCount.current = 0;
       return;
     }
     if (data.startsWith('error:')) {
@@ -233,7 +252,16 @@ export default function LiveViewScreen() {
               style={styles.webview}
             />
             {frameUri ? (
-              <Image source={{ uri: frameUri }} cachePolicy="none" transition={null} contentFit="contain" style={styles.frame} />
+              <Image
+                source={{ uri: frameUri }}
+                cachePolicy="none"
+                transition={null}
+                contentFit="contain"
+                onDisplay={() => {
+                  shownCount.current += 1;
+                }}
+                style={styles.frame}
+              />
             ) : (
               <Text allowFontScaling style={[styles.stageText, styles.overlayText]}>
                 {streamState === 'stopped' ? 'No video' : 'Waiting for video…'}
@@ -246,6 +274,11 @@ export default function LiveViewScreen() {
           </Text>
         )}
       </View>
+      {liveRates && streamState === 'live' ? (
+        <Body style={styles.note}>
+          Camera {liveRates.camera} fps · shown {liveRates.shown} fps
+        </Body>
+      ) : null}
 
       {cameras.length > 1 && !manualUrl ? (
         <Card style={styles.pickerCard}>
