@@ -1,90 +1,138 @@
+import { router } from 'expo-router';
 import { useState } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ActionButton, Body, BottomTabs, Heading, Screen } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
+import {
+  distanceShort,
+  distanceSpoken,
+  kindIcon,
+  obstacleDetail,
+  obstacleSpoken,
+  obstacleTitle,
+} from '@/lib/obstacle-map/format';
+import { getCurrentLocation, type LoadState, obstacleMap, useFocusedLoad } from '@/lib/obstacle-map/hooks';
+import { distanceM } from '@/lib/obstacle-map/rules';
+import { SAVED_ROUTES } from '@/lib/obstacle-map/placeholder-routes';
+import type { MappedObstacle } from '@/lib/obstacle-map/types';
 
 type AlertList = 'nearby' | 'routes';
 
 type Alert = {
+  id: string;
   icon: string;
   title: string;
   detail: string;
   accessibilityLabel: string;
 };
 
-const nearbyAlerts: Alert[] = [
-  {
-    icon: '↓',
-    title: 'Overhead: low branch',
-    detail: 'Maple St · 12 min ago',
-    accessibilityLabel: 'Overhead, low branch, Maple Street, 12 minutes ago.',
-  },
-  {
-    icon: '↯',
-    title: 'Ground: broken curb',
-    detail: 'Guadalupe St · 1 h ago',
-    accessibilityLabel: 'Ground, broken curb, Guadalupe Street, 1 hour ago.',
-  },
-  {
-    icon: '△',
-    title: 'Construction: sidewalk closed',
-    detail: 'Rio Grande St · 3 h ago',
-    accessibilityLabel: 'Construction, sidewalk closed, Rio Grande Street, 3 hours ago.',
-  },
-];
+/** "Near me" covers about half a mile. */
+const NEAR_RADIUS_M = 800;
+/** How far off a saved route an obstacle can be and still count as on it. */
+const ROUTE_CORRIDOR_M = 20;
 
-const routeAlerts: Alert[] = [
-  {
-    icon: '↓',
-    title: 'Overhead: low branch',
-    detail: 'Maple St · Home to Class · 12 min ago',
-    accessibilityLabel: 'Overhead, low branch, Maple Street, Home to Class, 12 minutes ago.',
-  },
-  {
-    icon: '↯',
-    title: 'Ground: broken curb',
-    detail: 'Guadalupe St · Home to Class · 1 h ago',
-    accessibilityLabel: 'Ground, broken curb, Guadalupe Street, Home to Class, 1 hour ago.',
-  },
-  {
-    icon: '△',
-    title: 'Construction: sidewalk closed',
-    detail: 'Rio Grande St · Home to Bus stop · 3 h ago',
-    accessibilityLabel: 'Construction, sidewalk closed, Rio Grande Street, Home to Bus stop, 3 hours ago.',
-  },
-];
+const listNames: Record<AlertList, string> = { nearby: 'Near me', routes: 'My routes' };
 
-const lists: Record<
-  AlertList,
-  { name: string; heading: string; caption: string; announcement: string; alerts: Alert[] }
-> = {
-  nearby: {
-    name: 'Near me',
-    heading: '3 alerts on your route',
-    caption: 'Found automatically by Strider cameras',
-    announcement:
-      '3 alerts. Overhead low branch on Maple Street, 12 minutes ago. Ground broken curb on Guadalupe Street, 1 hour ago. Construction, sidewalk closed on Rio Grande Street, 3 hours ago.',
-    alerts: nearbyAlerts,
-  },
-  routes: {
-    name: 'My routes',
-    heading: '3 alerts on your routes',
-    caption: 'On routes you have walked',
-    announcement:
-      '3 alerts. Overhead low branch on Maple Street, Home to Class, 12 minutes ago. Ground broken curb on Guadalupe Street, Home to Class, 1 hour ago. Construction, sidewalk closed on Rio Grande Street, Home to Bus stop, 3 hours ago.',
-    alerts: routeAlerts,
-  },
-};
+function toAlert(o: MappedObstacle, nowMs: number, extraShort: string[], extraSpoken: string[]): Alert {
+  return {
+    id: o.id,
+    icon: kindIcon(o.kind),
+    title: obstacleTitle(o),
+    detail: obstacleDetail(o, nowMs, extraShort),
+    accessibilityLabel: obstacleSpoken(o, nowMs, extraSpoken),
+  };
+}
+
+async function loadNearby(): Promise<LoadState<Alert[]>> {
+  const here = await getCurrentLocation();
+  if (!here) return { kind: 'no-location' };
+  const obstacles = await obstacleMap.obstaclesNear(here.location, NEAR_RADIUS_M);
+  const nowMs = Date.now();
+  return {
+    kind: 'ready',
+    data: obstacles.map((o) => {
+      // Without a street name, say how far away it is instead.
+      const away = o.place ? [] : [distanceM(here.location, o.location)];
+      return toAlert(
+        o,
+        nowMs,
+        away.map((m) => `${distanceShort(m)} away`),
+        away.map((m) => `${distanceSpoken(m)} away`),
+      );
+    }),
+  };
+}
+
+async function loadRoutes(): Promise<LoadState<Alert[]>> {
+  const perRoute = await Promise.all(
+    SAVED_ROUTES.map(async (route) => ({
+      route,
+      hits: await obstacleMap.obstaclesAlongRoute(route.points, ROUTE_CORRIDOR_M),
+    })),
+  );
+  // An obstacle on two routes is listed once, with both route names.
+  const byId = new Map<string, { obstacle: MappedObstacle; routes: string[] }>();
+  for (const { route, hits } of perRoute) {
+    for (const { obstacle } of hits) {
+      const entry = byId.get(obstacle.id) ?? { obstacle, routes: [] };
+      entry.routes.push(route.name);
+      byId.set(obstacle.id, entry);
+    }
+  }
+  const nowMs = Date.now();
+  return {
+    kind: 'ready',
+    data: [...byId.values()].map(({ obstacle, routes }) => {
+      const names = routes.join(' and ');
+      return toAlert(obstacle, nowMs, [names], [names]);
+    }),
+  };
+}
+
+function plural(n: number, word: string) {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+function summaryFor(list: AlertList, state: LoadState<Alert[]>) {
+  const where = list === 'nearby' ? 'near you' : 'on your routes';
+  const caption =
+    list === 'nearby' ? 'Found by Strider cameras near your location' : 'On routes you have walked';
+  switch (state.kind) {
+    case 'loading':
+      return { heading: 'Checking for alerts', caption, announcement: 'Still checking for alerts.' };
+    case 'no-location':
+      return {
+        heading: 'Location is off',
+        caption: 'Allow location for Strider to see alerts near you.',
+        announcement: 'Location is off. Allow location for Strider to see alerts near you.',
+      };
+    case 'error':
+      return {
+        heading: 'Alerts unavailable',
+        caption: 'Could not reach the community map. Check your connection.',
+        announcement: 'Alerts unavailable. Could not reach the community map.',
+      };
+    case 'ready': {
+      const n = state.data.length;
+      const heading = n === 0 ? `No alerts ${where}` : `${plural(n, 'alert')} ${where}`;
+      const announcement =
+        n === 0 ? `No alerts ${where}.` : `${plural(n, 'alert')}. ${state.data.map((a) => a.accessibilityLabel).join(' ')}`;
+      return { heading, caption, announcement };
+    }
+  }
+}
 
 export default function CommunityScreen() {
   const [list, setList] = useState<AlertList>('nearby');
-  const current = lists[list];
+  const { state } = useFocusedLoad(() => (list === 'nearby' ? loadNearby() : loadRoutes()), [list]);
+  const current = summaryFor(list, state);
+  const alerts = state.kind === 'ready' ? state.data : [];
 
   const selectList = (next: AlertList) => {
     if (next === list) return;
     setList(next);
-    AccessibilityInfo.announceForAccessibility(lists[next].name);
+    AccessibilityInfo.announceForAccessibility(listNames[next]);
   };
 
   return (
@@ -111,9 +159,9 @@ export default function CommunityScreen() {
         />
       </View>
 
-      {current.alerts.map((alert) => (
+      {alerts.map((alert) => (
         <View
-          key={`${list}-${alert.title}`}
+          key={`${list}-${alert.id}`}
           accessible
           accessibilityLabel={alert.accessibilityLabel}
           style={styles.alertRow}>
@@ -136,6 +184,15 @@ export default function CommunityScreen() {
           </View>
         </View>
       ))}
+
+      {__DEV__ ? (
+        <ActionButton
+          label="Report an obstacle (dev)"
+          tone="outline"
+          accessibilityHint="Developer tool. Files a manual report at your current location."
+          onPress={() => router.push('/report-obstacle' as never)}
+        />
+      ) : null}
 
       <View style={styles.flexSpacer} />
       <BottomTabs selected="community" />

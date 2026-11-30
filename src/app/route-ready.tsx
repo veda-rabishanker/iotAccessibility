@@ -1,18 +1,52 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { AccessibilityInfo, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ActionButton, BackButton } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
+import { distanceShort, distanceSpoken, obstacleSpoken, shortPlace, statusPhrase } from '@/lib/obstacle-map/format';
+import { type LoadState, obstacleMap, useFocusedLoad } from '@/lib/obstacle-map/hooks';
+import { routeNamed } from '@/lib/obstacle-map/placeholder-routes';
+import type { RouteObstacle } from '@/lib/obstacle-map/types';
 
 const STREET = '#17675F';
 const BLOCK = '#041E1C';
 
-const obstacles = [
-  { n: 1, title: 'Low branch, head height', detail: 'Maple St · after 0.1 mi' },
-  { n: 2, title: 'Broken curb', detail: 'Guadalupe St · after 0.3 mi' },
-  { n: 3, title: 'Sidewalk closed', detail: 'Rio Grande St · after 0.5 mi' },
+/** How far off the route an obstacle can be and still be listed. */
+const ROUTE_CORRIDOR_M = 20;
+
+/** Where numbered badges sit on the placeholder map, in route order (map is decorative until step 5). */
+const BADGE_SPOTS: { left: `${number}%`; top: `${number}%` }[] = [
+  { left: '18%', top: '58%' },
+  { left: '50%', top: '58%' },
+  { left: '86%', top: '30%' },
 ];
+
+type RouteItem = { n: number; title: string; detail: string; spoken: string };
+
+function toItems(hits: RouteObstacle[], nowMs: number): RouteItem[] {
+  return hits.map(({ obstacle, alongM }, i) => {
+    const after = `after ${distanceShort(alongM)}`;
+    return {
+      n: i + 1,
+      title: obstacle.label,
+      detail: [obstacle.place ? shortPlace(obstacle.place) : undefined, after, statusPhrase(obstacle)]
+        .filter(Boolean)
+        .join(' · '),
+      spoken: obstacleSpoken(obstacle, nowMs, [`after ${distanceSpoken(alongM)}`]),
+    };
+  });
+}
+
+function plural(n: number, word: string) {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+function obstacleHeading(state: LoadState<RouteItem[]>) {
+  if (state.kind === 'loading') return 'Checking for obstacles';
+  if (state.kind !== 'ready') return 'Obstacles unavailable';
+  return state.data.length === 0 ? 'No obstacles reported' : `${plural(state.data.length, 'obstacle')} ahead`;
+}
 
 function firstParam(value: string | string[] | undefined, fallback: string) {
   const raw = Array.isArray(value) ? value[0] : value;
@@ -24,11 +58,18 @@ export default function RouteReadyScreen() {
   const mode = firstParam(params.mode, 'general');
   const destination = firstParam(params.destination, 'Home to Class');
 
+  // The route itself is a placeholder until routing (step 5); the obstacles on it are real.
+  const route = routeNamed(destination);
+  const { state } = useFocusedLoad(async (): Promise<LoadState<RouteItem[]>> => {
+    const hits = await obstacleMap.obstaclesAlongRoute(route.points, ROUTE_CORRIDOR_M);
+    return { kind: 'ready', data: toItems(hits, Date.now()) };
+  }, [route.name]);
+  const obstacles = state.kind === 'ready' ? state.data : [];
+  const heading = obstacleHeading(state);
+
   const announcement =
-    `${destination}. 12 minutes, 0.6 miles, 4 crossings. 3 obstacles ahead. ` +
-    'Low branch at head height on Maple Street after 0.1 miles. ' +
-    'Broken curb on Guadalupe Street after 0.3 miles. ' +
-    'Sidewalk closed on Rio Grande Street after 0.5 miles.';
+    `${destination}. 12 minutes, 0.6 miles, 4 crossings. ${heading}. ` +
+    (state.kind === 'error' ? 'Could not reach the community map.' : obstacles.map((o) => o.spoken).join(' '));
 
   return (
     <View style={styles.root}>
@@ -59,9 +100,9 @@ export default function RouteReadyScreen() {
             <View style={styles.startCore} />
           </View>
 
-          <RouteBadge n={1} left="18%" top="58%" />
-          <RouteBadge n={2} left="50%" top="58%" />
-          <RouteBadge n={3} left="86%" top="30%" />
+          {obstacles.slice(0, BADGE_SPOTS.length).map((o, i) => (
+            <RouteBadge key={o.n} n={o.n} left={BADGE_SPOTS[i].left} top={BADGE_SPOTS[i].top} />
+          ))}
           <View style={styles.endDot} />
         </View>
       </View>
@@ -82,7 +123,7 @@ export default function RouteReadyScreen() {
 
         <View style={styles.obstacleRow}>
           <Text allowFontScaling style={styles.obstacleHeading}>
-            3 obstacles ahead
+            {heading}
           </Text>
           <ActionButton
             label="Read aloud"
@@ -93,12 +134,12 @@ export default function RouteReadyScreen() {
           />
         </View>
 
-        <View style={styles.list}>
+        <ScrollView style={styles.listScroll} contentContainerStyle={styles.list}>
           {obstacles.map((item) => (
             <View
               key={item.n}
               accessible
-              accessibilityLabel={`Obstacle ${item.n}. ${item.title}. ${item.detail}.`}
+              accessibilityLabel={`Obstacle ${item.n}. ${item.spoken}`}
               style={styles.obstacleCard}>
               <View
                 accessibilityElementsHidden
@@ -120,7 +161,7 @@ export default function RouteReadyScreen() {
               </View>
             </View>
           ))}
-        </View>
+        </ScrollView>
 
         <View style={styles.footer}>
           <ActionButton
@@ -328,6 +369,7 @@ const styles = StyleSheet.create({
     minWidth: 140,
   },
   readButton: { minHeight: 56, paddingHorizontal: spacing.md, flexGrow: 0 },
+  listScroll: { flexGrow: 0, flexShrink: 1 },
   list: { gap: spacing.sm },
   obstacleCard: {
     backgroundColor: colors.card,
