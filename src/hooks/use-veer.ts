@@ -3,18 +3,21 @@ import { Accelerometer, Gyroscope } from 'expo-sensors';
 import * as Speech from 'expo-speech';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { HeadingTracker, VeerMonitor, type VeerCue } from '@/lib/veer';
+import { HeadingTracker, SettleDetector, VeerMonitor, type VeerCue } from '@/lib/veer';
 
 /** Sensor rate. 50 Hz is plenty for walking turns and easy on the battery. */
 const SENSOR_INTERVAL_MS = 20;
-/** Time to put the phone in a pocket and face the crossing before the heading locks. */
-const SETTLE_S = 3;
 /** How often the screen's numbers refresh and the log records a row. */
 const UI_INTERVAL_S = 0.2;
 
 export type VeerPhase = 'idle' | 'settling' | 'locking' | 'holding' | 'veering';
 
 export type VeerLogRow = { t: number; heading: number; offset: number | null; cue?: string };
+
+/** Raw sensor samples for replaying a walk: [t since Start (s), x, y, z]. */
+export type RawSample = [number, number, number, number];
+/** Keep every other raw sample (50 Hz in, 25 Hz logged): enough to replay a walk, small to share. */
+const RAW_EVERY = 2;
 
 export type VeerState = {
   available: boolean | null;
@@ -44,8 +47,8 @@ async function deliver(cue: VeerCue): Promise<void> {
 /**
  * Veer detection while crossing, from the phone in a trouser pocket.
  *
- * `start()` resets the heading, gives SETTLE_S to pocket the phone and face the crossing,
- * then locks the direction over about two strides (one buzz) and cues "Veering left/right."
+ * `start()` resets the heading, waits until the phone has been still for a second (pocketed,
+ * walker facing the crossing), locks that direction (spoken, one buzz) and cues "Veering left/right."
  * whenever the walker drifts more than 12 degrees off it. Sensors run only between
  * `start()` and `stop()`.
  */
@@ -60,10 +63,15 @@ export function useVeer() {
   });
   const tracker = useRef(new HeadingTracker());
   const monitor = useRef(new VeerMonitor());
+  const settle = useRef(new SettleDetector());
+  const lockDecided = useRef(false);
   const startT = useRef<number | null>(null);
   const lastUiT = useRef(0);
   const lastCue = useRef<VeerCue | null>(null);
   const log = useRef<VeerLogRow[]>([]);
+  const rawGyro = useRef<RawSample[]>([]);
+  const rawAccel = useRef<RawSample[]>([]);
+  const rawCount = useRef({ gyro: 0, accel: 0 });
   const subscriptions = useRef<{ remove: () => void }[]>([]);
 
   useEffect(() => {
@@ -87,17 +95,40 @@ export function useVeer() {
 
   useEffect(() => unsubscribe, [unsubscribe]);
 
+  const record = useCallback((into: RawSample[], key: 'gyro' | 'accel', t: number, v: { x: number; y: number; z: number }) => {
+    if (startT.current === null) return;
+    rawCount.current[key] += 1;
+    if (rawCount.current[key] % RAW_EVERY !== 0) return;
+    const r = (n: number) => Math.round(n * 1000) / 1000;
+    into.push([Math.round((t - startT.current) * 1000) / 1000, r(v.x), r(v.y), r(v.z)]);
+  }, []);
+
   const onGyro = useCallback((t: number, gyro: { x: number; y: number; z: number }) => {
     if (startT.current === null) startT.current = t;
+    record(rawGyro.current, 'gyro', t, gyro);
     const heading = tracker.current.updateGyro(t, gyro);
     const elapsed = t - startT.current;
+    const announceLock = () => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Speech.speak('Direction locked. Walk.', { rate: 1.05 });
+    };
     let cue: VeerCue | null = null;
-    if (elapsed >= SETTLE_S) {
+    if (!lockDecided.current) {
+      // Wait until the phone is still in the pocket (walker at the curb), then lock on that.
+      const rate = Math.hypot(gyro.x, gyro.y, gyro.z);
+      const decision = settle.current.update(elapsed, rate, heading);
+      if (decision && 'lock' in decision) {
+        monitor.current.lock(decision.lock);
+        lockDecided.current = true;
+        announceLock();
+      } else if (decision) {
+        monitor.current.lock(null); // never still: lock on the smoothed walking heading
+        lockDecided.current = true;
+      }
+    } else {
       const wasLocked = monitor.current.locked !== null;
       cue = monitor.current.update(elapsed, heading);
-      if (!wasLocked && monitor.current.locked !== null) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      }
+      if (!wasLocked && monitor.current.locked !== null) announceLock();
     }
     if (cue) {
       lastCue.current = cue;
@@ -113,12 +144,12 @@ export function useVeer() {
         ...(cue ? { cue: cue.side } : {}),
       });
       let phase: VeerPhase = 'holding';
-      if (elapsed < SETTLE_S) phase = 'settling';
+      if (!lockDecided.current) phase = 'settling';
       else if (monitor.current.locked === null) phase = 'locking';
       else if (offset !== null && Math.abs(offset) >= monitor.current.thresholdDeg) phase = 'veering';
       setState((s) => ({ ...s, phase, heading, offset, lastCue: lastCue.current }));
     }
-  }, []);
+  }, [record]);
 
   const start = useCallback(async () => {
     unsubscribe();
@@ -133,18 +164,26 @@ export function useVeer() {
     }
     tracker.current.reset();
     monitor.current.lock(null);
+    settle.current.reset();
+    lockDecided.current = false;
     startT.current = null;
     lastUiT.current = -Infinity;
     lastCue.current = null;
     log.current = [];
+    rawGyro.current = [];
+    rawAccel.current = [];
+    rawCount.current = { gyro: 0, accel: 0 };
     Gyroscope.setUpdateInterval(SENSOR_INTERVAL_MS);
     Accelerometer.setUpdateInterval(SENSOR_INTERVAL_MS);
     subscriptions.current = [
-      Accelerometer.addListener((m) => tracker.current.updateAccel(m.timestamp, m)),
+      Accelerometer.addListener((m) => {
+        tracker.current.updateAccel(m.timestamp, m);
+        record(rawAccel.current, 'accel', m.timestamp, m);
+      }),
       Gyroscope.addListener((m) => onGyro(m.timestamp, m)),
     ];
     setState((s) => ({ ...s, phase: 'settling', heading: 0, offset: null, lastCue: null, error: null }));
-  }, [onGyro, unsubscribe]);
+  }, [onGyro, record, unsubscribe]);
 
   const stop = useCallback(() => {
     unsubscribe();
@@ -152,8 +191,12 @@ export function useVeer() {
     setState((s) => ({ ...s, phase: 'idle' }));
   }, [unsubscribe]);
 
-  /** The last run's readings (5 per second, plus every cue), for checking a test walk. */
-  const getLog = useCallback(() => log.current, []);
+  /** The last run's readings (5 per second, plus every cue) and raw sensors (25 Hz),
+   * for checking a test walk and replaying it offline. */
+  const getLog = useCallback(
+    () => ({ rows: log.current, gyro: rawGyro.current, accel: rawAccel.current }),
+    [],
+  );
 
   return { ...state, start, stop, getLog };
 }

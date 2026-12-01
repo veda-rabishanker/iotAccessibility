@@ -6,8 +6,8 @@ import { useVeer, type VeerPhase } from '@/hooks/use-veer';
 
 const PHASE_TEXT: Record<VeerPhase, string> = {
   idle: 'Not running',
-  settling: 'Put the phone in your pocket and face across the street…',
-  locking: 'Hold still a moment. Locking your direction…',
+  settling: 'Put the phone in your pocket, face across the street and stand still…',
+  locking: 'Walking without stopping: locking your direction…',
   holding: 'Direction locked. Walk across.',
   veering: 'Off course',
 };
@@ -26,11 +26,12 @@ export default function VeerTestScreen() {
   const running = veer.phase !== 'idle';
 
   const shareLog = async () => {
-    const rows = veer.getLog();
+    const { rows, gyro, accel } = veer.getLog();
     if (rows.length === 0) return;
+    // gyro: [t s, x, y, z] rad/s; accel: [t s, x, y, z] g; both 25 Hz, t since Start.
     await Share.share({
       title: 'Strider veer test log',
-      message: JSON.stringify({ kind: 'strider-veer-log', version: 1, rows }),
+      message: JSON.stringify({ kind: 'strider-veer-log', version: 2, rows, gyro, accel }),
     });
   };
 
@@ -60,7 +61,7 @@ export default function VeerTestScreen() {
       <ActionButton
         label={running ? 'Stop' : 'Start crossing'}
         accessibilityHint={
-          running ? 'Stops veer detection' : 'Gives you 3 seconds to pocket the phone and face the crossing'
+          running ? 'Stops veer detection' : 'Pocket the phone, face the crossing and stand still until it says Direction locked'
         }
         disabled={veer.available === false}
         onPress={running ? veer.stop : veer.start}

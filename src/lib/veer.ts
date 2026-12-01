@@ -98,6 +98,53 @@ export class HeadingTracker {
 }
 
 /**
+ * Decides when to lock the crossing direction: once the phone has been still for `stillS`
+ * (the walker standing at the curb, the phone settled in the pocket), lock on the average
+ * heading of that still spell.
+ *
+ * Locking on a fixed delay failed on a real phone: pocketing took ~4.3 s, the lock averaged
+ * in the pocketing rotation, and the walker was "17 degrees left" before taking a step.
+ * If the walker never stands still, `update` returns `fallback` after `maxS` so the
+ * monitor can lock on its smoothed walking heading instead.
+ */
+export class SettleDetector {
+  private stillSince: number | null = null;
+  private stillHeadings: number[] = [];
+  readonly stillRate: number;
+  readonly stillS: number;
+  readonly minS: number;
+  readonly maxS: number;
+
+  constructor(options: { stillRate?: number; stillS?: number; minS?: number; maxS?: number } = {}) {
+    this.stillRate = options.stillRate ?? 0.35; // rad/s: below this the phone counts as still
+    this.stillS = options.stillS ?? 1.0;
+    this.minS = options.minS ?? 1.0;
+    this.maxS = options.maxS ?? 8.0;
+  }
+
+  reset(): void {
+    this.stillSince = null;
+    this.stillHeadings = [];
+  }
+
+  /** `t` seconds since Start, `rate` the gyro magnitude (rad/s), `heading` in degrees. */
+  update(t: number, rate: number, heading: number): { lock: number } | { fallback: true } | null {
+    if (rate > this.stillRate) {
+      this.stillSince = null;
+      this.stillHeadings = [];
+    } else {
+      if (this.stillSince === null) this.stillSince = t;
+      this.stillHeadings.push(heading);
+      if (t >= this.minS && t - this.stillSince >= this.stillS) {
+        const mean = this.stillHeadings.reduce((a, h) => a + h, 0) / this.stillHeadings.length;
+        return { lock: mean };
+      }
+    }
+    return t >= this.maxS ? { fallback: true } : null;
+  }
+}
+
+/**
  * Turns a heading stream into "Veering left/right." cues during a crossing.
  *
  * The heading is averaged over `smoothS` (two strides in a trouser pocket). A cue fires

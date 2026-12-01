@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { HeadingTracker, VeerMonitor, type Vec3 } from './veer.ts';
+import { HeadingTracker, SettleDetector, VeerMonitor, type Vec3 } from './veer.ts';
 
 const RATE = 50; // Hz, the sensor rate the app asks for.
 
@@ -146,4 +146,76 @@ test('a sensor gap skips time instead of inventing a turn', () => {
   tracker.updateAccel(2, { x: 0, y: 0, z: -1 });
   tracker.updateGyro(2, { x: 0, y: 0, z: 3 });
   assert.equal(tracker.heading, 0);
+});
+
+/**
+ * The real pocket walk that failed (iPhone, front right pocket, upside down): heading at
+ * 0.22 s steps, gyro magnitude from the raw log. Pocketing 0.5-4.3 s, standing 4.4-7.9 s at
+ * about -77.7, walking 8-22 s with stride wobble around the same heading.
+ */
+function realPocketWalk(): { t: number; heading: number; rate: number }[] {
+  const out: { t: number; heading: number; rate: number }[] = [];
+  const pocketing = [0, -0.4, -0.3, -3.5, -3.7, 50.4, -2, -9.9, -1.8, 11, 6.5, -16.3, -31.7, -40.3, -48.8, -39.4, -41.4, -62.1, -56.5, -76.1];
+  pocketing.forEach((h, i) => out.push({ t: i * 0.22, heading: h, rate: i < 2 ? 0.05 : 3 }));
+  for (let t = 4.4; t < 7.95; t += 0.22) out.push({ t, heading: -77.7 + 0.3 * Math.sin(t), rate: 0.05 });
+  for (let t = 8.0; t < 22; t += 0.22) out.push({ t, heading: -78 + 14 * Math.sin(2 * Math.PI * 0.9 * t), rate: 2 });
+  return out;
+}
+
+function runWithSettle(samples: { t: number; heading: number; rate: number }[]) {
+  const settle = new SettleDetector();
+  const monitor = new VeerMonitor();
+  let locked = false;
+  let lockedAt: number | null = null;
+  const cues = [];
+  for (const s of samples) {
+    if (!locked) {
+      const r = settle.update(s.t, s.rate, s.heading);
+      if (r && 'lock' in r) {
+        monitor.lock(r.lock);
+        locked = true;
+        lockedAt = r.lock;
+      } else if (r) {
+        monitor.lock(null);
+        locked = true;
+      } else {
+        continue;
+      }
+    }
+    const cue = monitor.update(s.t, s.heading);
+    if (cue) cues.push(cue);
+  }
+  return { cues, lockedAt };
+}
+
+test('real pocket walk: locks after the phone settles, then stays quiet walking straight', () => {
+  const { cues, lockedAt } = runWithSettle(realPocketWalk());
+  assert.ok(lockedAt !== null && Math.abs(lockedAt + 77.7) < 1, `locked at ${lockedAt}`);
+  assert.deepEqual(cues, []);
+});
+
+test('the old fixed-delay lock reproduces the false "veering left" on that walk', () => {
+  // 3 s settle + the monitor's own 2 s window, as before: it averages in the pocketing.
+  const monitor = new VeerMonitor();
+  const cues = realPocketWalk()
+    .filter((s) => s.t >= 3)
+    .map((s) => monitor.update(s.t, s.heading))
+    .filter((c) => c !== null);
+  assert.ok(cues.length > 0 && cues[0].side === 'left');
+});
+
+test('settle: a brief pause while still pocketing is not enough', () => {
+  const settle = new SettleDetector();
+  assert.equal(settle.update(0.5, 0.1, 5), null);
+  assert.equal(settle.update(1.2, 0.1, 5), null); // still only 0.7 s
+  assert.equal(settle.update(1.3, 2.0, 30), null); // moved again: start over
+  assert.equal(settle.update(1.5, 0.1, -40), null);
+  assert.deepEqual(settle.update(2.6, 0.1, -40), { lock: -40 });
+});
+
+test('settle: never still within 8 s falls back to locking while walking', () => {
+  const settle = new SettleDetector();
+  let result = null;
+  for (let t = 0; t <= 8.1 && !result; t += 0.1) result = settle.update(t, 2.0, 0);
+  assert.deepEqual(result, { fallback: true });
 });
