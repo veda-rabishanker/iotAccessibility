@@ -1,0 +1,152 @@
+# Strider handoff (as of 2026-12-01, `main` at the commit that added this file)
+
+Read this before working on Strider. It records what exists, what is tested and what is not, the measurements behind the decisions, the hardware gotchas, and what to do next. `CLAUDE.md` (shared) has the Expo SDK 58 rules: read versioned docs before using an API, `npx expo install`, lint + typecheck before done.
+
+## 1. What Strider is
+
+A walking aid for blind and low-vision people that **adds to the white cane, never replaces it**. Two main features:
+
+1. **Veer detection while crossing a street.** Tells the walker "Veering left/right." if they drift off their direction mid-crossing.
+2. **Obstacle detection and a shared map.** A collar camera spots obstacles that stay put (poles, bins, barriers, low branches, construction). They are uploaded with GPS to a community map; other users get **alternative routes** that avoid them and **warnings** as they approach ones on their route. Live warnings for the walker themself ("Pole ahead") are also wanted.
+
+Hard rules from the original design: never say the path is clear, never give distances in feet or metres as guidance, never say a crossing is safe. Moving things (cars, bikes, people) are never put on the map.
+
+## 2. Hardware and how the pieces talk
+
+- **Collar camera:** AI-Thinker ESP32-CAM, **OV2640** sensor, 4 MB PSRAM. Firmware in `computer-vision/firmware/esp32_cam_stream/`. Joins the walker's **iPhone hotspot** (SSID/password in a gitignored `config.h`; copy `config.h.example`), or falls back to its own `Strider-CAM` hotspot (192.168.4.1, password `strider-cam`).
+- **Phone (iPhone, Expo app):** finds the camera on the hotspot, shows the live view, runs veer detection from its own motion sensors, plans routes, talks to the Supabase map.
+- **Laptop (Python, `computer-vision/`):** runs the detection models today (YOLOE + Depth Anything) on the camera stream, plus all evaluation tools. Models do **not** run on the phone yet.
+- **Supabase:** project "Strider - Clip On" (ref `jsoqfbhmtjejjahkfidq`) holds the community map.
+
+```
+ESP32-CAM --Wi-Fi (iPhone hotspot)--> iPhone app (live view, veer, routing, map)
+     \                                    |
+      \--> laptop viewer/detectors        +--> Supabase (obstacle map RPCs)
+                                          +--> Valhalla + Overpass (routing, crossings)
+```
+
+## 3. Running things
+
+**App** (repo root):
+```bash
+npm install
+npx expo start --tunnel          # scan the QR with Expo Go on the iPhone
+npx tsc --noEmit && npx expo lint
+```
+Real map needs `.env.local` (gitignored, never commit): `EXPO_PUBLIC_SUPABASE_URL=https://jsoqfbhmtjejjahkfidq.supabase.co` and `EXPO_PUBLIC_SUPABASE_ANON_KEY=<publishable key, sb_publishable_...>` (Supabase dashboard > Project Settings > API Keys; never the secret/service_role key). Without it the app uses an in-memory fake map with example alerts. Restart Expo after changing it.
+
+**JS tests** (Node's own runner, no Jest):
+```bash
+node --experimental-strip-types --test src/lib/veer.test.ts src/lib/height.test.ts
+node --experimental-strip-types --import ./src/lib/obstacle-map/test-resolve.mjs --test src/lib/obstacle-map/*.test.ts src/lib/routing/*.test.ts
+```
+(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts at handoff: 28 + 70, all passing.
+
+**Python** (`computer-vision/`): `python -m pip install -r requirements.txt`, then `python -m pytest detector tools -q` (110 passing). Viewer: `python viewer/server.py` → http://127.0.0.1:8080 (see `computer-vision/README.md` and `viewer/README.md`). Model weights are gitignored; `detector/download_model.py` and `tools/export_models.py` (needs `tools/.venv-export` with Ultralytics) create them.
+
+**Firmware:** Arduino CLI lives inside the Arduino IDE (not on PATH): `C:/Users/<you>/AppData/Local/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe`. FQBN `esp32:esp32:esp32cam:PartitionScheme=huge_app`.
+```bash
+arduino-cli compile --fqbn esp32:esp32:esp32cam:PartitionScheme=huge_app --output-dir build .
+arduino-cli upload -p COM8 --fqbn esp32:esp32:esp32cam:PartitionScheme=huge_app --input-dir build .
+```
+The ESP32-CAM-MB USB board auto-resets (no GPIO0 jumper). Only one program can hold the serial port: close the Arduino Serial Monitor before uploading. To read serial from Python: open the port, then set `dtr=False` and pulse `rts` True→False to reset into normal boot (setting both False *before* `open()` once left the board in download mode).
+
+## 4. Camera facts that cost us hours (keep them)
+
+All measured; details and tables in `computer-vision/firmware/README.md`.
+
+1. **Power:** a laptop USB port starves it (3-6 fps, ~25 KB/s). Use a **5 V ≥1 A** phone charger or power bank (12-22 fps before the clock fix). A 470-1000 µF capacitor across 5V/GND at the board helps.
+2. **Camera clock 8 MHz, not 20** (`XCLK_MHZ`): at 20 MHz the camera's clock jams the board's Wi-Fi (camera on ~12-25 KB/s, camera off ~1 MB/s). At 8 MHz: QVGA 9.6→19.9 fps, VGA 4.3→10 fps, 12→346 KB/s plain data. (Tip from Reddit; confirmed.)
+3. **Frame size: VGA 640×480, quality 12 is the default.** Steady 10 fps; matches the detector's 640 px input. The OV2640's own timing steps the rate: QVGA 20, VGA 10, XGA/HD 5, SXGA 4, UXGA 2-3 fps (not Wi-Fi). QVGA is too small for the detector. Any size up to UXGA can be switched live: `/control?size=HD&quality=12`.
+4. **Orientation:** upside-down frames wreck detection (a bottle: 0.01-0.11 upside down vs 0.46-0.85 upright). `/control?flip=1` rotates 180° in the sensor if a board must be mounted upside down. Default off.
+5. **iOS and MJPEG:** iOS splits `multipart/x-mixed-replace` into separate responses, which stalls `fetch()` after one frame. The app requests `/stream?raw=1` (same bytes as `application/octet-stream`). A WebView reads it and posts JPEG frames to React Native; `expo-image` draws them (the WebView itself painted nothing on iOS).
+6. **One viewer at a time:** the stream server serves one client. Close Safari tabs / the app's Live view before recording or measuring from the laptop.
+7. **Joining the hotspot:** the camera only looks for the hotspot at boot. iPhones hide the hotspot unless the Personal Hotspot screen is open or something is connected; turn on Maximise Compatibility (2.4 GHz). If it falls back to `Strider-CAM`, press RST.
+8. **Routes:** port 80 `/status` (JSON incl. `sensor`, `xclk_mhz`, `flip`, `rssi`), `/control`; port 81 `/stream`, `/stream?raw=1`, `/speed` (1 MB throughput test; `?cam=off` stops the camera first).
+
+## 5. Status of every part
+
+| Part | Status | Where | Notes |
+|---|---|---|---|
+| Camera streaming | Done, measured | firmware | VGA 10 fps on a charger/power bank |
+| Live camera view | Done, used on iPhone | `src/app/live-view.tsx` | "Camera X fps · shown Y fps" readout; phone draws 10 fps at VGA |
+| Veer, manual test screen | **Tested by the user, "works good enough"** | `src/app/veer-test.tsx`, `src/hooks/use-veer.ts`, `src/lib/veer.ts` | Phone in trouser pocket |
+| Veer, automatic start/stop | Built, **not tried on a phone** | `CrossingAssist` in `src/lib/veer.ts`, `src/hooks/use-crossing-assist.ts`, `src/app/session.tsx` | 23 tests incl. a replay of a real pocket walk |
+| Veer arms only at route crossings | Built, **not tried on a phone** | `use-crossing-assist.ts` + routing | "Crossing ahead (with traffic lights)" within 30 m |
+| Routing (alternatives, obstacle scoring, detours, crossings) | Built, live services checked from Node, **screens not tried on a phone** | `src/lib/routing/*`, `src/app/route-ready.tsx` | Valhalla + Overpass, keyless public servers |
+| Community map (Supabase) | **Connected and verified live** | `src/lib/obstacle-map/*`, `supabase/migrations/*` | 6/6 live checks; see section 7 |
+| Manual obstacle report | Built (by the map's author) | `src/app/report-obstacle.tsx` | Saves to Supabase when `.env.local` is set |
+| Height onboarding | Built, **not tried on a phone** | `src/app/height.tsx`, `src/lib/height.ts`, `src/lib/profile.ts` | Asked once after sign-in; Camera > Your height |
+| Camera → map sightings | Logic done + evaluated on dataset; **no upload path yet** | `computer-vision/detector/sightings.py` | ~15/16 real on ADVIO with YOLOE-26m + pole prompts |
+| Automatic camera tilt | Done, evaluated | `computer-vision/detector/tilt.py` | 1.2-1.7° median error per minute on ADVIO |
+| Live cane-level warnings | Laptop viewer only, thresholds untuned on the collar | `computer-vision/detector/pipeline.py`, `policy.py`, `corridor.py` | From before this work |
+| Warnings for mapped obstacles along a route | **Not built** (crossings are announced) | | Next step |
+| Models on the phone | **Not started** | | Needs a development build (not Expo Go) |
+| Battery / device status | Placeholder | `src/app/home.tsx` | "battery 82%" is fake |
+| Cue preferences | UI only | `src/app/cue-preferences.tsx` | Not wired into how cues are delivered |
+| Route ready map drawing | Decorative | `src/app/route-ready.tsx` | Routes and numbers are real; the picture is not |
+
+## 6. How each feature works, and why it is built that way
+
+### Veer detection (phone, `src/lib/veer.ts`)
+- **Why the phone and not the camera:** camera-only veer (frame-to-frame heading, `computer-vision/detector/veer.py`) caught 73-83% of veers with 1.9-3.5 false alerts per 2 min on ADVIO (`tools/eval_veer.py`); the phone gyroscope scored 100% / 0-1.2. A false "veering right" mid-street is dangerous, so the phone leads; the camera code stays as a future cross-check.
+- `HeadingTracker`: gyroscope turn rate about gravity (accelerometer low-pass), so any pocket tilt works; heading in degrees, **positive = turned right**.
+- `VeerMonitor`: smooths over ~2 strides (trouser-pocket thigh twist), cues past **12°** for **1 s**, repeats every 2.5 s, resets within 6°.
+- `SettleDetector`: locks the direction once the phone has been **still for 1 s**. A fixed 3 s delay failed on a real phone: pocketing took 4.3 s and the lock averaged it in ("veering left" while standing). That real walk is replayed in the tests.
+- `CrossingAssist` (no button): stand still 1.5 s → armed; keeps the latest still second as the direction (re-aligning at the curb counts); walk off → "Crossing."; slow drift → cue; a quick turn (>22° in 1.5 s) is deliberate, no cue; ends on turning ≥45°, stopping 1 s, or 30 s. With a route, `armed` is set from GPS: only within 30 m of one of the route's crossings.
+- Cues are spoken (`expo-speech`; **muted by the iPhone silent switch**) and buzzed (`expo-haptics`; left one long, right two short).
+
+### Routing (`src/lib/routing/`)
+- `services.ts`: **Valhalla** public server (`valhalla1.openstreetmap.de`, pedestrian costing) for the route + 2 alternatives and `exclude_polygons` detours; Valhalla `trace_attributes` for which stretches are crosswalks (`pedestrian_crossing` edges → kerb, far kerb, width, bearing); **Overpass** (3 mirrors at once, 5 s cap) only to mark traffic lights. Overpass's free servers are often busy; that's why crossings come from Valhalla. Requests carry a generic `User-Agent` (Overpass returns 406 without one).
+- `plan.ts`: score = length + per-obstacle penalty (construction 300 m, overhead 250, blocked sidewalk 200, surface 150, barrier 120, other 100, pole 60; unconfirmed half). If every route has obstacles, ask again avoiding ~24 m squares around them. Labels: Recommended / No reported obstacles / Fewest obstacles / Shortest / Goes around reported obstacles.
+- `hooks.ts`: saved routes ("Home to Class", "Home to Bus stop") use fixed campus endpoints; anything typed is geocoded on the phone (`expo-location`, nearest match, ≤20 km) and routed from the current location. `active-route.ts` hands the chosen route to the session.
+- Live check near UT: 2 routes in ~3 s, 9 crossings each (9-27 m wide), 5 with traffic lights.
+- **Production caveat:** both servers are community-run with fair-use policies (the Valhalla server says not for production). A launch needs our own server or a paid plan. They receive the walk's start and end points.
+
+### Camera → map sightings (`computer-vision/detector/sightings.py`)
+- Maps only static classes (pole, hydrant→pole, barrier, bin→blocked-sidewalk, branch→overhead); never movers or benches.
+- The open-vocabulary detector scores real bollards only 0.15-0.6 and flickers, so mapping keeps boxes ≥0.2 and confirms by repetition: ≥3 hits over ≥1 s, mean ≥0.25, best ≥0.3, gaps up to 2 s.
+- Placement: bearing from the box centre and lens `fx`; distance from where the box meets the ground (camera height + tilt). Reports only once a view is close enough to place (≤8 m, nearest view by lowest box bottom). Dedupe 10 m / 120 s locally (the map merges within 10 m anyway).
+- Output dicts match the app's `ObstacleSighting` exactly (camelCase), ready for `reportSighting`.
+- **Detector choice for mapping:** on 72 hand-labelled ADVIO frames, YOLOE-26n with today's prompts found poles in 1/12 pole frames; **YOLOE-26m with extra pole wordings** ("metal bollard", "street post", "lamp post", "sign pole", "short post", "parking meter") found 10/12 with 3 false of 53, ~226 ms/frame on a laptop CPU. A 6.4 min street walk then gave 16 reports, ~15 real. Those candidate weights were exported to a scratch folder, **not** into `tools/export_models.py` yet (to do).
+- Geometry (`CameraGeometry`): default VGA (640×480, fx 614), height 1.3 m, tilt 10° until known. `for_frame()` scales fx with frame width; `with_pose()` applies height/tilt; `SightingReporter.update(frame_size=...)` follows the frame size.
+
+### Height and tilt (no user calibration)
+- Height: asked once after sign-in (`src/app/height.tsx`, spoken question; typed, keyboard-dictated, or Taller/Shorter by the inch). `src/lib/height.ts` parses "5'9", "5 foot 9", "five foot nine", "175 cm", "1.75", "69 inches"… Collar height = **0.72 × body height** (same ratio in `tilt.py`'s `camera_height_from_body_height`). Stored on the phone (`src/lib/profile.ts`, AsyncStorage). Not yet sent anywhere: the upload bridge should carry it.
+- Tilt: `tilt.py`'s `TiltEstimator` reads it from walking (essential-matrix travel direction vs viewing direction; median over walking frames; standing still skipped). `tools/eval_tilt.py` on ADVIO: 1.2-1.7° median, 3.4° worst per minute. `tools/try_sightings.py --auto-tilt --body-height 1.75` runs the mapping chain the way the app will.
+- The lens (`fx`) and the mount angle are fixed per hardware design; measure once per collar/mount design with objects at 2/4/6 m (not a user step).
+
+## 7. Supabase
+
+- Project "Strider - Clip On", ref `jsoqfbhmtjejjahkfidq`, Postgres 17, PostGIS. Tables `obstacles`, `sightings`, `obstacle_reporters`, `obstacle_denials`, RLS on all; the app has no direct table access. Public RPCs (SECURITY DEFINER, `search_path=''`, validated): `report_sighting`, `confirm_obstacle`, `obstacles_near`, `obstacles_in_bounds`, `obstacles_along_route`. Supabase's advisor warns that anon can execute those five; that is the intended no-accounts design (revisit if accounts are added).
+- Migrations in `supabase/migrations/` are applied **by hand in the SQL editor**; the project's migration history is empty. If you switch to `supabase db push`, register the two existing versions first or it will try to re-run them.
+  - `20261130000000_community_obstacle_map.sql`: the schema.
+  - `20261201000000_cap_sighting_time_at_server_clock.sql`: `last_seen` now uses `least(p_seen_at, now())`. Before, a phone clock running fast (reports may be ≤10 min ahead) made obstacles unresolvable and expire late; found live with a laptop 4.5 s fast. Mirrored in `applySighting` in `src/lib/obstacle-map/rules.ts`. **Applied to the live project.**
+- The 18 obstacles / 22 sightings in the project are the map author's **test data, placed in the mid-Atlantic** (≈12.4°N 35.1°W) on purpose. Leave them unless the map's author says otherwise.
+- End-to-end check used during setup (all 6 pass): report → second phone merges → confirmed → found near → found along a route → bad GPS rejected → two "gone" reports resolve it. Test rows used device ids `claude-check-*` and were deleted afterwards.
+
+## 8. Data and evaluation tools (`computer-vision/`)
+
+- `datasets/` and `recordings/` are gitignored. ADVIO (Aalto, ECCV 2018, **CC BY-NC 4.0**, non-commercial) sequences 22-23 (urban walks with ground-truth pose) were downloaded from Zenodo into `datasets/advio/`.
+- `tools/advio_to_esp.py`: ESP-like clips (320×240 or `--width 640`, `--fps`) with true `heading_deg` and `pitch_down_deg` per frame.
+- `tools/eval_veer.py`: camera-veer scoring (pass/fail zones: ≥18° for 1 s must cue within 3 s; a cue within 6° is a false alert).
+- `tools/eval_tilt.py`: tilt estimate vs truth per minute.
+- `tools/try_sightings.py`: detection → sightings over a clip with GPS; writes `reports*.json/.jpg` showing the view that placed each report; `--weights`, `--auto-tilt`, `--body-height`.
+- `tools/record.py`: record the live camera stream (raw JPEGs + times) for real-walk tests.
+
+## 9. What to do next (in order)
+
+1. **Real-walk test of what's untested** (phone only, no ESP): Crosswalk assistance → pick a route → Start session, phone in a trouser pocket, cross a few streets. Check "Crossing ahead" near crossings, "Crossing." on stepping off, veer cues, silence on sidewalks. Also try the height question after a fresh sign-in.
+2. **Record a collar walk** past poles/bins/cones/signs: ESP on a **power bank** (laptop USB is too weak), laptop in a backpack on the hotspot running `tools/record.py`; then `tools/try_sightings.py --auto-tilt --body-height <m>` on it. First real-footage check of mapping.
+3. **Upload bridge** (camera sightings → Supabase), until models run on the phone: the app POSTs GPS fix + compass heading (+ body height) to the laptop viewer each second while walking; the viewer runs the mapping detector at VGA ~2 fps, `SightingReporter` builds reports, and the laptop calls `report_sighting` (REST `POST {url}/rest/v1/rpc/report_sighting` with the publishable key). Device id: reuse the phone's (`src/lib/obstacle-map/device-id.ts`).
+4. **"Obstacle ahead" warnings** during a session from the map: `obstaclesAlongRoute` for the active route + GPS progress → speak "Low branch ahead, on the right" ~30 m before.
+5. **Make YOLOE-26m + pole prompts the mapping model** in `tools/export_models.py` and `detector/vocab.py` (extra prompts map to `pole`); keep the fast model for live warnings.
+6. **Models on the phone** (big): development build (`eas build --profile development`), ONNX Runtime or Core ML, check speed on an iPhone.
+7. Smaller loose ends: the firmware's Wi-Fi scan after a failed join prints `-2`; the camera only joins the hotspot at boot (retry in the background instead of needing RST); "Class to Library" in Navigate isn't a real saved route; `expo-doctor` reports 13 packages a few patches behind SDK 58 (pre-existing); cue preferences not wired; battery is fake.
+
+## 10. Conventions used so far
+
+- Commit messages explain *why* and include measurements; work lands on `main` (fast-forward) once tests pass.
+- Pure logic lives in `src/lib/*` (no React Native imports) with Node tests next to it; hooks in `src/hooks/`; screens in `src/app/` (Expo Router).
+- Every new screen: screen-reader labels and hints, `allowFontScaling`, 56 px minimum touch targets, speech for anything the walker must hear.
+- Never commit `.env.local`, `config.h`, `datasets/`, `recordings/`, or model weights.
