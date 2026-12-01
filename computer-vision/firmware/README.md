@@ -56,6 +56,8 @@ To check a setup, fetch `http://<camera>:81/speed` from a laptop on the same net
 
 ## Wi-Fi
 
+**Setup page (any phone's hotspot, no reflash).** At boot the camera tries the hotspots saved from its setup page (newest first, up to 5), then `config.h`'s `WIFI_SSID`. If none is in range it starts `Strider-CAM` (password `strider-cam`). Join that from a phone: the setup page opens by itself (every address on that network leads to it), or go to **http://192.168.4.1/wifi**. Pick or type your hotspot's name, enter its password, tap **Save and connect**; the camera restarts and joins it. Saved hotspots live in the board's flash and survive reflashing the sketch; **Forget** removes one. The page also works while the camera is on a hotspot (`http://<camera-ip>/wifi`), to add a teammate's. While on `Strider-CAM` with no phone joined, the camera looks for a known hotspot every 20 s, so turning your hotspot on later is enough (no RST).
+
 **Hotspot.** Flash with no `config.h`, or with `WIFI_SSID` left empty. The board starts a SoftAP named `Strider-CAM`, password `strider-cam`, at **192.168.4.1**. Join that network from the PC.
 
 

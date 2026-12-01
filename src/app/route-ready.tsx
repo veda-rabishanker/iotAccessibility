@@ -144,83 +144,86 @@ export default function RouteReadyScreen() {
       </SafeAreaView>
 
       <SafeAreaView edges={['bottom']} style={styles.sheet}>
-        <View style={styles.titleBlock}>
-          <Text accessibilityRole="header" allowFontScaling style={styles.heading}>
-            {destination}
-          </Text>
-          <Text allowFontScaling style={styles.summary}>
-            {summary}
-          </Text>
-        </View>
-
-        {routes.length > 1 ? (
-          <View accessibilityRole="radiogroup" accessibilityLabel="Route choices" style={styles.choices}>
-            {routes.map((r, i) => {
-              const selected = r.id === route?.id;
-              const obstacleText = r.obstacles.length ? plural(r.obstacles.length, 'obstacle') : 'no obstacles';
-              return (
-                <Pressable
-                  key={r.id}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: selected }}
-                  accessibilityLabel={`Route ${i + 1}. ${summarySpoken(r)}, ${obstacleText}. ${r.labels.join(', ')}.`}
-                  onPress={() => {
-                    setChosenId(r.id);
-                    AccessibilityInfo.announceForAccessibility(`Route ${i + 1} selected`);
-                  }}
-                  style={({ pressed }) => [styles.choice, selected && styles.choiceSelected, pressed && styles.pressed]}>
-                  <Text allowFontScaling style={styles.choiceTitle}>
-                    {`Route ${i + 1} · ${minutes(r)} min · ${obstacleText}`}
-                  </Text>
-                  <Text allowFontScaling style={styles.choiceDetail}>
-                    {r.labels.join(' · ')}
-                  </Text>
-                </Pressable>
-              );
-            })}
+        {/* Everything above the button scrolls; Start session stays pinned below it. */}
+        <ScrollView style={styles.sheetScroll} contentContainerStyle={styles.sheetContent}>
+          <View style={styles.titleBlock}>
+            <Text accessibilityRole="header" allowFontScaling style={styles.heading}>
+              {destination}
+            </Text>
+            <Text allowFontScaling style={styles.summary}>
+              {summary}
+            </Text>
           </View>
-        ) : null}
 
-        <View style={styles.obstacleRow}>
-          <Text allowFontScaling style={styles.obstacleHeading}>
-            {heading}
-          </Text>
-          <ActionButton
-            label="Read aloud"
-            tone="outline"
-            accessibilityHint="Reads the route summary and obstacles."
-            onPress={() => AccessibilityInfo.announceForAccessibility(announcement)}
-            style={styles.readButton}
-          />
-        </View>
+          {routes.length > 1 ? (
+            <View accessibilityRole="radiogroup" accessibilityLabel="Route choices" style={styles.choices}>
+              {routes.map((r, i) => {
+                const selected = r.id === route?.id;
+                const obstacleText = r.obstacles.length ? plural(r.obstacles.length, 'obstacle') : 'no obstacles';
+                return (
+                  <Pressable
+                    key={r.id}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: selected }}
+                    accessibilityLabel={`Route ${i + 1}. ${summarySpoken(r)}, ${obstacleText}. ${r.labels.join(', ')}.`}
+                    onPress={() => {
+                      setChosenId(r.id);
+                      AccessibilityInfo.announceForAccessibility(`Route ${i + 1} selected`);
+                    }}
+                    style={({ pressed }) => [styles.choice, selected && styles.choiceSelected, pressed && styles.pressed]}>
+                    <Text allowFontScaling style={styles.choiceTitle}>
+                      {`Route ${i + 1} · ${minutes(r)} min · ${obstacleText}`}
+                    </Text>
+                    <Text allowFontScaling style={styles.choiceDetail}>
+                      {r.labels.join(' · ')}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
 
-        <ScrollView style={styles.listScroll} contentContainerStyle={styles.list}>
-          {obstacles.map((item) => (
-            <View
-              key={item.n}
-              accessible
-              accessibilityLabel={`Obstacle ${item.n}. ${item.spoken}`}
-              style={styles.obstacleCard}>
+          <View style={styles.obstacleRow}>
+            <Text allowFontScaling style={styles.obstacleHeading}>
+              {heading}
+            </Text>
+            <ActionButton
+              label="Read aloud"
+              tone="outline"
+              accessibilityHint="Reads the route summary and obstacles."
+              onPress={() => AccessibilityInfo.announceForAccessibility(announcement)}
+              style={styles.readButton}
+            />
+          </View>
+
+          <View style={styles.list}>
+            {obstacles.map((item) => (
               <View
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-                style={styles.obstacleInner}>
-                <View style={styles.cardBadge}>
-                  <Text allowFontScaling style={styles.cardBadgeText}>
-                    {item.n}
-                  </Text>
-                </View>
-                <View style={styles.obstacleCopy}>
-                  <Text allowFontScaling style={styles.obstacleTitle}>
-                    {item.title}
-                  </Text>
-                  <Text allowFontScaling style={styles.obstacleDetail}>
-                    {item.detail}
-                  </Text>
+                key={item.n}
+                accessible
+                accessibilityLabel={`Obstacle ${item.n}. ${item.spoken}`}
+                style={styles.obstacleCard}>
+                <View
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  style={styles.obstacleInner}>
+                  <View style={styles.cardBadge}>
+                    <Text allowFontScaling style={styles.cardBadgeText}>
+                      {item.n}
+                    </Text>
+                  </View>
+                  <View style={styles.obstacleCopy}>
+                    <Text allowFontScaling style={styles.obstacleTitle}>
+                      {item.title}
+                    </Text>
+                    <Text allowFontScaling style={styles.obstacleDetail}>
+                      {item.detail}
+                    </Text>
+                  </View>
                 </View>
               </View>
-            </View>
-          ))}
+            ))}
+          </View>
         </ScrollView>
 
         <View style={styles.footer}>
@@ -443,7 +446,8 @@ const styles = StyleSheet.create({
     minWidth: 140,
   },
   readButton: { minHeight: 56, paddingHorizontal: spacing.md, flexGrow: 0 },
-  listScroll: { flexGrow: 0, flexShrink: 1 },
+  sheetScroll: { flex: 1 },
+  sheetContent: { paddingBottom: spacing.md },
   list: { gap: spacing.sm },
   obstacleCard: {
     backgroundColor: colors.card,
@@ -469,6 +473,6 @@ const styles = StyleSheet.create({
   obstacleCopy: { flex: 1 },
   obstacleTitle: { color: colors.text, fontSize: type.body, lineHeight: 24, fontWeight: '700' },
   obstacleDetail: { color: colors.textSecondary, fontSize: type.caption, lineHeight: 22 },
-  footer: { marginTop: 'auto', paddingTop: spacing.md, paddingBottom: spacing.sm },
+  footer: { paddingTop: spacing.sm, paddingBottom: spacing.sm },
   playIcon: { color: colors.base, fontSize: 22, fontWeight: '800' },
 });

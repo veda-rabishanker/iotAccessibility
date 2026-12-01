@@ -2,10 +2,18 @@
 // GPIO 4 is the flash LED and is tied to the camera data/SD lines.
 // Do not drive it; toggling it can crash the sensor.
 //
-// Port 80: GET /status (JSON), GET /control?size=VGA&quality=12&flip=0
+// Port 80: GET /status (JSON), GET /control?size=VGA&quality=12&flip=0,
+//          GET /wifi (setup page: pick a hotspot, saved on the board; no reflash needed)
 // Port 81: GET /stream (multipart MJPEG), on its own server so port 80 stays responsive.
+//
+// Wi-Fi: tries the hotspots saved from /wifi (most recent first), then config.h's WIFI_SSID.
+// If none is in range it starts its own Strider-CAM hotspot with the setup page (a phone that
+// joins it is sent to the page automatically), and keeps looking for a known hotspot in the
+// background, so it joins one turned on later without a reset.
 
+#include <DNSServer.h>
 #include <ESPmDNS.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <esp_camera.h>
 #include <esp_http_server.h>
@@ -91,14 +99,148 @@ static int g_quality = DEFAULT_QUALITY;
 
 // ---- Wi-Fi ----------------------------------------------------------------
 
+static const int MAX_SAVED = 5;               // hotspots remembered from the setup page
+static const unsigned long RETRY_MS = 20000;  // while in fallback, look for a known hotspot this often
+static const unsigned long RESTART_DELAY_MS = 1500;
+
+struct SavedNetwork {
+  String ssid;
+  String password;
+};
+
+static SavedNetwork g_saved[MAX_SAVED];
+static int g_saved_count = 0;
+static String g_joined_ssid;
+static DNSServer g_dns;
+static bool g_dns_running = false;
+static unsigned long g_last_retry = 0;
+static bool g_restart_pending = false;
+static unsigned long g_restart_at = 0;
+
 static void format_ip(const IPAddress &ip) {
   snprintf(g_ip, sizeof(g_ip), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
 }
 
+// Saved hotspots live in flash (NVS) and survive reflashing the sketch.
+static void load_saved() {
+  Preferences prefs;
+  prefs.begin("wifi", true);
+  g_saved_count = min((int)prefs.getUChar("n", 0), MAX_SAVED);
+  for (int i = 0; i < g_saved_count; i++) {
+    g_saved[i].ssid = prefs.getString(("s" + String(i)).c_str(), "");
+    g_saved[i].password = prefs.getString(("p" + String(i)).c_str(), "");
+  }
+  prefs.end();
+}
+
+static void store_saved() {
+  Preferences prefs;
+  prefs.begin("wifi", false);
+  prefs.clear();
+  prefs.putUChar("n", (uint8_t)g_saved_count);
+  for (int i = 0; i < g_saved_count; i++) {
+    prefs.putString(("s" + String(i)).c_str(), g_saved[i].ssid);
+    prefs.putString(("p" + String(i)).c_str(), g_saved[i].password);
+  }
+  prefs.end();
+}
+
+static void forget_network(const String &ssid) {
+  int kept = 0;
+  for (int i = 0; i < g_saved_count; i++) {
+    if (g_saved[i].ssid != ssid) g_saved[kept++] = g_saved[i];
+  }
+  g_saved_count = kept;
+  store_saved();
+}
+
+// Newest first; saving one that exists moves it to the front with the new password.
+static void remember_network(const String &ssid, const String &password) {
+  forget_network(ssid);
+  int count = min(g_saved_count, MAX_SAVED - 1);
+  for (int i = count; i > 0; i--) g_saved[i] = g_saved[i - 1];
+  g_saved[0] = {ssid, password};
+  g_saved_count = count + 1;
+  store_saved();
+}
+
+// Saved hotspots, then config.h's, without duplicates.
+static int known_networks(SavedNetwork *out) {
+  int n = 0;
+  for (int i = 0; i < g_saved_count; i++) out[n++] = g_saved[i];
+  if (WIFI_SSID[0] != '\0') {
+    bool dup = false;
+    for (int i = 0; i < n; i++) dup = dup || out[i].ssid == WIFI_SSID;
+    if (!dup) out[n++] = {String(WIFI_SSID), String(WIFI_PASSWORD)};
+  }
+  return n;
+}
+
+static const char *join_failure(wl_status_t status) {
+  return status == WL_NO_SSID_AVAIL     ? "network not found"
+         : status == WL_CONNECT_FAILED ? "rejected (usually a wrong password)"
+         : status == WL_DISCONNECTED   ? "disconnected (often a wrong password)"
+                                       : "timed out";
+}
+
+// Scans once and joins the first known hotspot in range. `verbose` lists what the board can
+// see, so a hidden, 5 GHz-only or misspelled hotspot shows up on the serial monitor.
+static bool join_known_network(bool verbose) {
+  SavedNetwork known[MAX_SAVED + 1];
+  int count = known_networks(known);
+  if (count == 0) return false;
+  WiFi.setAutoReconnect(false);  // A pending reconnect makes the scan fail (-2).
+  WiFi.disconnect(false, false);
+  delay(100);
+  int seen = WiFi.scanNetworks();
+  if (verbose) {
+    Serial.printf("Networks seen: %d\n", seen);
+    for (int i = 0; i < seen; i++) {
+      bool match = false;
+      for (int k = 0; k < count; k++) match = match || WiFi.SSID(i) == known[k].ssid;
+      Serial.printf("  %s\"%s\" %d dBm ch %d\n", match ? "KNOWN " : "", WiFi.SSID(i).c_str(), WiFi.RSSI(i),
+                    WiFi.channel(i));
+    }
+  }
+  for (int k = 0; k < count; k++) {
+    bool visible = false;
+    for (int i = 0; i < seen && !visible; i++) visible = WiFi.SSID(i) == known[k].ssid;
+    if (!visible) continue;
+    Serial.printf("Connecting to %s\n", known[k].ssid.c_str());
+    WiFi.begin(known[k].ssid.c_str(), known[k].password.c_str());
+    unsigned long started = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - started < STA_TIMEOUT_MS) {
+      delay(250);
+    }
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFi.scanDelete();
+      g_joined_ssid = known[k].ssid;
+      WiFi.setAutoReconnect(true);
+      return true;
+    }
+    Serial.printf("Join %s failed: %s\n", known[k].ssid.c_str(), join_failure(WiFi.status()));
+    WiFi.disconnect(false, false);  // Stop retrying; it hops channels and disturbs the hotspot.
+  }
+  WiFi.scanDelete();
+  if (verbose) {
+    Serial.println("No known hotspot in range. Known:");
+    for (int k = 0; k < count; k++) Serial.printf("  \"%s\" (%u chars)\n", known[k].ssid.c_str(), known[k].ssid.length());
+  }
+  return false;
+}
+
+static void use_station() {
+  format_ip(WiFi.localIP());
+  g_mode = "sta";
+  WiFi.setTxPower(TX_POWER);  // Joining can reset it.
+  Serial.printf("Joined %s. Signal: %d dBm, channel %d, TX power %.1f dBm\n", g_joined_ssid.c_str(), WiFi.RSSI(),
+                WiFi.channel(), WiFi.getTxPower() / 4.0f);
+}
+
+// Own hotspot for setup. AP+STA so it can keep looking for a known hotspot meanwhile.
 static bool start_softap(const char *reason) {
   Serial.println(reason);
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_AP);
+  WiFi.mode(WIFI_AP_STA);
   WiFi.setSleep(false);
   IPAddress ap_ip(192, 168, 4, 1);
   WiFi.softAPConfig(ap_ip, ap_ip, IPAddress(255, 255, 255, 0));
@@ -109,61 +251,49 @@ static bool start_softap(const char *reason) {
   WiFi.setTxPower(TX_POWER);
   format_ip(WiFi.softAPIP());
   g_mode = "ap";
-  Serial.printf("Hotspot %s password %s, TX power %.1f dBm\n", AP_SSID, AP_PASSWORD, WiFi.getTxPower() / 4.0f);
+  // Answer every DNS name with the camera, so a phone that joins opens the setup page.
+  g_dns_running = g_dns.start(53, "*", ap_ip);
+  g_last_retry = millis();
+  Serial.printf("Hotspot %s password %s, TX power %.1f dBm. Setup page: http://192.168.4.1/wifi\n", AP_SSID,
+                AP_PASSWORD, WiFi.getTxPower() / 4.0f);
   return true;
-}
-
-// Says why the join failed and lists what the board can see, so a hidden, 5 GHz-only
-// or misspelled network shows up on the serial monitor.
-static void report_join_failure() {
-  wl_status_t status = WiFi.status();
-  const char *why = status == WL_NO_SSID_AVAIL   ? "network not found"
-                    : status == WL_CONNECT_FAILED ? "rejected (usually a wrong password)"
-                    : status == WL_DISCONNECTED   ? "disconnected (often a wrong password)"
-                                                  : "timed out";
-  Serial.printf("Join status %d: %s\n", (int)status, why);
-  Serial.printf("Looking for \"%s\" (%u chars)\n", WIFI_SSID, (unsigned)strlen(WIFI_SSID));
-  WiFi.setAutoReconnect(false);  // A pending reconnect makes the scan fail (-2).
-  WiFi.disconnect();
-  delay(200);
-  int count = WiFi.scanNetworks();
-  Serial.printf("Networks seen: %d\n", count);
-  for (int i = 0; i < count; i++) {
-    String ssid = WiFi.SSID(i);
-    Serial.printf("  %s\"%s\" %d dBm ch %d\n", ssid == WIFI_SSID ? "MATCH " : "", ssid.c_str(), WiFi.RSSI(i),
-                  WiFi.channel(i));
-  }
-  WiFi.scanDelete();
 }
 
 static bool start_wifi() {
   WiFi.persistent(false);
-  if (WIFI_SSID[0] == '\0') {
-    return start_softap("WIFI_SSID empty; starting Strider-CAM hotspot");
-  }
-  Serial.printf("Connecting to %s\n", WIFI_SSID);
+  load_saved();
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   esp_wifi_set_ps(WIFI_PS_NONE);                      // No modem sleep: it delays every packet.
   esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);  // 20 MHz copes better with a busy 2.4 GHz band.
   WiFi.setTxPower(TX_POWER);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  if (join_known_network(true)) {
+    use_station();
+    return true;
+  }
+  return start_softap("No known hotspot; starting Strider-CAM hotspot with the setup page");
+}
 
-  unsigned long started = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - started < STA_TIMEOUT_MS) {
-    delay(250);
+static void start_mdns();
+
+// In fallback, with nobody on the setup page, look for a known hotspot again.
+static void retry_known_networks() {
+  if (g_mode[0] != 'a' || millis() - g_last_retry < RETRY_MS || WiFi.softAPgetStationNum() > 0) return;
+  g_last_retry = millis();
+  if (!join_known_network(false)) {
+    g_last_retry = millis();  // The attempt itself can take a while.
+    return;
   }
-  if (WiFi.status() != WL_CONNECTED) {
-    report_join_failure();
-    return start_softap("Join failed; falling back to Strider-CAM hotspot");
+  if (g_dns_running) {
+    g_dns.stop();
+    g_dns_running = false;
   }
-  format_ip(WiFi.localIP());
-  g_mode = "sta";
-  WiFi.setTxPower(TX_POWER);  // Joining can reset it.
-  Serial.printf("Signal: %d dBm, channel %d, TX power %.1f dBm\n", WiFi.RSSI(), WiFi.channel(),
-                WiFi.getTxPower() / 4.0f);
-  return true;
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  use_station();
+  MDNS.end();
+  start_mdns();
+  Serial.printf("Stream: http://%s:%u/stream\n", g_ip, (unsigned)STREAM_PORT);
 }
 
 static void start_mdns() {
@@ -422,10 +552,163 @@ static esp_err_t control_handler(httpd_req_t *req) {
   return status_handler(req);
 }
 
-static void add_route(httpd_handle_t server, const char *path, esp_err_t (*handler)(httpd_req_t *)) {
+// ---- Wi-Fi setup page ------------------------------------------------------
+
+static String html_escape(const String &in) {
+  String out;
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else if (c == '\'') out += "&#39;";
+    else out += c;
+  }
+  return out;
+}
+
+static String url_decode(const char *in) {
+  String out;
+  for (size_t i = 0; in[i]; i++) {
+    if (in[i] == '+') {
+      out += ' ';
+    } else if (in[i] == '%' && isxdigit((unsigned char)in[i + 1]) && isxdigit((unsigned char)in[i + 2])) {
+      char hex[3] = {in[i + 1], in[i + 2], 0};
+      out += (char)strtol(hex, nullptr, 16);
+      i += 2;
+    } else {
+      out += in[i];
+    }
+  }
+  return out;
+}
+
+static const char *PAGE_HEAD =
+    "<!doctype html><html lang=en><head><meta charset=utf-8>"
+    "<meta name=viewport content='width=device-width,initial-scale=1'><title>Strider camera Wi-Fi</title>"
+    "<style>body{font:18px system-ui,sans-serif;margin:0 auto;max-width:34em;padding:16px;background:#111;color:#eee}"
+    "label{display:block;margin:16px 0 6px;font-weight:600}input,select,button{font:inherit;width:100%;"
+    "box-sizing:border-box;min-height:56px;padding:12px;border-radius:10px;border:2px solid #888;background:#222;"
+    "color:#eee}button{background:#ffd23f;color:#111;border:0;font-weight:700;margin-top:20px}"
+    ".forget{background:#333;color:#eee;margin-top:8px}p{line-height:1.5}</style></head><body>";
+
+static esp_err_t send_page(httpd_req_t *req, const String &body) {
+  String page = String(PAGE_HEAD) + body + "</body></html>";
+  httpd_resp_set_type(req, "text/html; charset=utf-8");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, page.c_str(), page.length());
+}
+
+// GET /wifi: the hotspots in range, a form to save one, and the saved list.
+static esp_err_t wifi_page_handler(httpd_req_t *req) {
+  int seen = WiFi.scanNetworks();
+  String body = "<h1>Camera Wi-Fi</h1>";
+  if (g_mode[0] == 's') {
+    body += "<p>Connected to <b>" + html_escape(g_joined_ssid) + "</b>.</p>";
+  } else {
+    body += "<p>Not connected. Choose your phone's hotspot. On iPhone: Settings, Personal Hotspot, turn on "
+            "Allow Others to Join and Maximize Compatibility.</p>";
+  }
+  body += "<form method=post action='/wifi/save'><label for=ssid>Hotspot name</label>"
+          "<input id=ssid name=ssid list=seen maxlength=32 required autocomplete=off autocapitalize=none>"
+          "<datalist id=seen>";
+  for (int i = 0; i < seen; i++) {
+    if (WiFi.SSID(i).length()) body += "<option value=\"" + html_escape(WiFi.SSID(i)) + "\">";
+  }
+  body += "</datalist><label for=password>Hotspot password</label>"
+          "<input id=password name=password type=password maxlength=63 autocomplete=off>"
+          "<button type=submit>Save and connect</button></form>";
+  if (seen > 0) {
+    body += "<p>In range now: ";
+    for (int i = 0; i < seen; i++) body += (i ? ", " : "") + html_escape(WiFi.SSID(i));
+    body += ".</p>";
+  }
+  WiFi.scanDelete();
+  if (g_saved_count > 0) {
+    body += "<h2>Saved hotspots</h2><p>The camera tries these in order, newest first.</p>";
+    for (int i = 0; i < g_saved_count; i++) {
+      String name = html_escape(g_saved[i].ssid);
+      body += "<form method=post action='/wifi/forget'><input type=hidden name=ssid value=\"" + name +
+              "\"><button class=forget type=submit aria-label=\"Forget " + name + "\">Forget " + name +
+              "</button></form>";
+    }
+  }
+  return send_page(req, body);
+}
+
+// Reads a small form body (application/x-www-form-urlencoded).
+static bool read_form(httpd_req_t *req, char *buf, size_t size) {
+  if (req->content_len == 0 || req->content_len >= size) return false;
+  size_t got = 0;
+  while (got < req->content_len) {
+    int n = httpd_req_recv(req, buf + got, req->content_len - got);
+    if (n <= 0) return false;
+    got += n;
+  }
+  buf[got] = '\0';
+  return true;
+}
+
+static void schedule_restart() {
+  g_restart_pending = true;
+  g_restart_at = millis() + RESTART_DELAY_MS;
+}
+
+// POST /wifi/save: remember the hotspot and restart to join it.
+static esp_err_t wifi_save_handler(httpd_req_t *req) {
+  char body[400];
+  char raw_ssid[100] = "";
+  char raw_password[200] = "";
+  if (!read_form(req, body, sizeof(body)) ||
+      httpd_query_key_value(body, "ssid", raw_ssid, sizeof(raw_ssid)) != ESP_OK) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Hotspot name missing");
+  }
+  httpd_query_key_value(body, "password", raw_password, sizeof(raw_password));
+  String ssid = url_decode(raw_ssid);
+  String password = url_decode(raw_password);
+  if (ssid.length() == 0 || ssid.length() > 32 || password.length() > 63 ||
+      (password.length() > 0 && password.length() < 8)) {
+    return send_page(req, "<h1>Not saved</h1><p>The name must be 1 to 32 characters and the password 8 to 63 "
+                          "(or empty for an open network).</p><p><a href='/wifi'>Back</a></p>");
+  }
+  remember_network(ssid, password);
+  Serial.printf("Saved hotspot %s; restarting to join it\n", ssid.c_str());
+  schedule_restart();
+  return send_page(req, "<h1>Saved</h1><p>The camera restarts now and joins <b>" + html_escape(ssid) +
+                            "</b> within about 20 seconds. Keep that hotspot on, with its settings screen open.</p>"
+                            "<p>If it is not in range, the Strider-CAM hotspot comes back so you can try again.</p>");
+}
+
+// POST /wifi/forget: drop a saved hotspot.
+static esp_err_t wifi_forget_handler(httpd_req_t *req) {
+  char body[200];
+  char raw_ssid[100] = "";
+  if (read_form(req, body, sizeof(body)) &&
+      httpd_query_key_value(body, "ssid", raw_ssid, sizeof(raw_ssid)) == ESP_OK) {
+    forget_network(url_decode(raw_ssid));
+  }
+  httpd_resp_set_status(req, "303 See Other");
+  httpd_resp_set_hdr(req, "Location", "/wifi");
+  return httpd_resp_send(req, nullptr, 0);
+}
+
+// On the Strider-CAM hotspot every unknown page goes to the setup page, so a phone's
+// "sign in to network" check opens it by itself.
+static esp_err_t not_found_handler(httpd_req_t *req, httpd_err_code_t err) {
+  if (g_mode[0] != 'a') {
+    return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
+  }
+  httpd_resp_set_status(req, "302 Found");
+  httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/wifi");
+  return httpd_resp_send(req, nullptr, 0);
+}
+
+static void add_route(httpd_handle_t server, const char *path, esp_err_t (*handler)(httpd_req_t *),
+                      httpd_method_t method = HTTP_GET) {
   httpd_uri_t uri = {};
   uri.uri = path;
-  uri.method = HTTP_GET;
+  uri.method = method;
   uri.handler = handler;
   httpd_register_uri_handler(server, &uri);
 }
@@ -440,6 +723,10 @@ static bool start_http() {
   }
   add_route(api, "/status", status_handler);
   add_route(api, "/control", control_handler);
+  add_route(api, "/wifi", wifi_page_handler);
+  add_route(api, "/wifi/save", wifi_save_handler, HTTP_POST);
+  add_route(api, "/wifi/forget", wifi_forget_handler, HTTP_POST);
+  httpd_register_err_handler(api, HTTPD_404_NOT_FOUND, not_found_handler);
 
   httpd_handle_t stream = NULL;
   httpd_config_t stream_config = HTTPD_DEFAULT_CONFIG();
@@ -472,5 +759,12 @@ void setup() {
 }
 
 void loop() {
-  delay(1000);
+  if (g_dns_running) {
+    g_dns.processNextRequest();
+  }
+  if (g_restart_pending && (long)(millis() - g_restart_at) >= 0) {
+    ESP.restart();  // After the "Saved" page has gone out.
+  }
+  retry_known_networks();
+  delay(10);
 }

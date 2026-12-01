@@ -1,5 +1,7 @@
 # Strider handoff (as of 2026-12-01, `main` at the commit that added this file)
 
+**Latest: [`HANDOFF-2026-12-01-walk-test.md`](HANDOFF-2026-12-01-walk-test.md)** covers the first real walk with the collar camera (map found 0 obstacles, crossing timing feedback) and the untested Wi-Fi setup-page firmware. Read it after this file.
+
 Read this before working on Strider. It records what exists, what is tested and what is not, the measurements behind the decisions, the hardware gotchas, and what to do next. `CLAUDE.md` (shared) has the Expo SDK 58 rules: read versioned docs before using an API, `npx expo install`, lint + typecheck before done.
 
 ## 1. What Strider is
@@ -160,7 +162,7 @@ All measured; details and tables in `computer-vision/firmware/README.md`.
 2. **Record a collar walk** past poles/bins/cones/signs: ESP on a **power bank** (laptop USB is too weak), laptop in a backpack on the hotspot running `tools/record.py`; then `tools/try_sightings.py --auto-tilt --body-height <m>` on it. First real-footage check of mapping.
 3. ~~Upload bridge~~, ~~"Obstacle ahead" warnings~~, ~~YOLOE-26m mapping model~~: built (see section 6). **Try them on a walk:** viewer with `--lan --esp32`, session with a route, phone in pocket; check the helper line says "Map camera: N found, N uploaded", the jsonl log, and that a pole you walked past shows up in Community. Walk the same route again (or have a second phone) to hear "… ahead, on the …".
 4. **Models on the phone** (big): development build (`eas build --profile development`), ONNX Runtime or Core ML, check speed on an iPhone.
-5. Smaller loose ends: the firmware's Wi-Fi scan after a failed join prints `-2`; the camera only joins the hotspot at boot (retry in the background instead of needing RST); "Class to Library" in Navigate isn't a real saved route; `expo-doctor` reports 13 packages a few patches behind SDK 58 (pre-existing); cue preferences not wired; battery is fake.
+5. Smaller loose ends: "Class to Library" in Navigate isn't a real saved route; `expo-doctor` reports 13 packages a few patches behind SDK 58 (pre-existing); cue preferences not wired; battery is fake.
 
 ## 10. Conventions used so far
 

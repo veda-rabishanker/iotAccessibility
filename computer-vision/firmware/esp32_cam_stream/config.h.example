@@ -1,7 +1,9 @@
 #pragma once
 
-// Copy this file to config.h (gitignored) in this folder and set WIFI_SSID
-// to join the home Wi-Fi. Leave WIFI_SSID empty to use the Strider-CAM hotspot.
+// Optional. Copy this file to config.h (gitignored) in this folder and set WIFI_SSID to
+// give the camera one hotspot it always knows. Others are added without reflashing from
+// the camera's setup page (http://192.168.4.1/wifi on the Strider-CAM hotspot); those are
+// tried first, newest first.
 
 #define WIFI_SSID ""
 #define WIFI_PASSWORD ""
