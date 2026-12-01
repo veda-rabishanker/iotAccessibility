@@ -208,7 +208,10 @@ export function applySighting(
   nowMs: number,
   newId: () => string,
 ): { records: ObstacleRecord[]; obstacleId: string; merged: boolean } {
-  const seenMs = Date.parse(s.seenAt);
+  // Cap at the server's clock: a phone running fast would otherwise push "last seen" into
+  // the future, so "it's gone" reports could not resolve it and it would expire late.
+  // (Keep in sync with report_sighting in supabase/migrations.)
+  const seenMs = Math.min(Date.parse(s.seenAt), nowMs);
   const w = sightingWeight(s.accuracyM);
   const target = findMergeTarget(records, s, nowMs);
 

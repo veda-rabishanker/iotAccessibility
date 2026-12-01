@@ -197,6 +197,19 @@ describe('resolving', () => {
     assert.equal(queryNear(records, ORIGIN, 100, T0 + 2 * HOUR).length, 0);
   });
 
+  test('a phone clock running fast cannot push "last seen" past the server clock', () => {
+    // Two phones 5 minutes fast (allowed: up to 10 minutes ahead), then two denials 1 s later.
+    const fast = new Date(T0 + 5 * MIN).toISOString();
+    let { records } = run([
+      { s: sighting({ seenAt: fast }), now: T0 },
+      { s: sighting({ seenAt: fast, deviceId: 'b' }), now: T0 },
+    ]);
+    assert.equal(records[0].lastSeenMs, T0);
+    records = applyConfirm(records, 'o1', false, 'c', T0 + 1000).records;
+    records = applyConfirm(records, 'o1', false, 'd', T0 + 1000).records;
+    assert.equal(statusAt(records[0], T0 + 1000), 'resolved');
+  });
+
   test('the same device saying false twice does not resolve it', () => {
     let { records } = run([{ s: sighting() }]);
     records = applyConfirm(records, 'o1', false, 'c', T0 + HOUR).records;
