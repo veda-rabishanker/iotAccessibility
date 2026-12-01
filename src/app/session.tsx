@@ -6,6 +6,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ActionButton, LogoMark } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
 import { useCrossingAssist } from '@/hooks/use-crossing-assist';
+import { useRouteWarnings } from '@/hooks/use-route-warnings';
+import { useSightingBridge } from '@/hooks/use-sighting-bridge';
+import { useWalkFix } from '@/hooks/use-walk-fix';
 import { getActiveRoute } from '@/lib/routing/active-route';
 
 type Phase = 'active' | 'paused' | 'completed';
@@ -118,6 +121,17 @@ export default function SessionScreen() {
     crossing.routeAware && crossing.nearestCrossingM !== null && crossing.state !== 'crossing'
       ? ` Nearest crossing ${crossing.nearestCrossingM} m.`
       : '';
+  // GPS for the map: the laptop places what the collar camera sees (upload bridge), and
+  // obstacles already on the map along the route are announced before the walker reaches them.
+  const walking = phase === 'active';
+  const walkFix = useWalkFix(walking);
+  const bridge = useSightingBridge(walking, walkFix.fix);
+  const warnings = useRouteWarnings(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
+  const warningsText =
+    warnings.count === null
+      ? ''
+      : `Route obstacles: ${warnings.count} on the map along this route.${warnings.last ? ` Last: ${warnings.last.speech}` : ''}`;
+  const mapText = [walkFix.error ?? '', bridge.text, warningsText].filter(Boolean).join('\n');
   const crossingText =
     crossing.error ??
     (crossing.state === 'crossing' && crossing.lastCue
@@ -237,6 +251,12 @@ export default function SessionScreen() {
           // Cues are spoken already; this line is for a sighted helper, so it is not a live region.
           <Text allowFontScaling style={styles.crossing}>
             {crossingText}
+          </Text>
+        ) : null}
+        {mapText && !isCompleted ? (
+          // For a sighted helper during testing; warnings themselves are spoken.
+          <Text allowFontScaling style={styles.crossing}>
+            {mapText}
           </Text>
         ) : null}
 

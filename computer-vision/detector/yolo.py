@@ -43,28 +43,30 @@ def letterbox(image: np.ndarray, size: int = 640) -> Letterbox:
 
 
 def predictions_to_boxes(
-    output: np.ndarray, letter: Letterbox, vocab: Vocabulary = COCO
+    output: np.ndarray, letter: Letterbox, vocab: Vocabulary = COCO, min_confidence: float | None = None
 ) -> list[Box]:
     """Turn a raw detector tensor into walker boxes in source-frame pixels.
 
     Accepts the one-to-many head ``[1, 4 + K, N]`` (cx, cy, w, h, K scores;
     NMS applied here) and the end-to-end head ``[1, M, 6]``
     (x0, y0, x1, y1, score, class), both in letterboxed network pixels.
+    ``min_confidence`` overrides ``CONFIDENCE_MIN`` for this call (mapping keeps 0.2).
     """
+    floor = CONFIDENCE_MIN if min_confidence is None else min_confidence
     pred = np.asarray(output, dtype=np.float32)
     if pred.ndim == 3:
         pred = pred[0]
     if pred.ndim != 2:
         return []
     if pred.shape[1] == 6 and pred.shape[0] != 4 + vocab.size:
-        return _end_to_end_boxes(pred, letter, vocab)
+        return _end_to_end_boxes(pred, letter, vocab, floor)
     scores = pred[4:]
     if scores.shape[0] == 0:
         return []
     class_ids = scores.argmax(axis=0)
     confidences = scores[class_ids, np.arange(scores.shape[1])]
     candidates: list[Box] = []
-    for index in np.nonzero(confidences >= CONFIDENCE_MIN)[0]:
+    for index in np.nonzero(confidences >= floor)[0]:
         info = vocab.lookup(int(class_ids[index]))
         if info is None:
             continue
@@ -74,11 +76,11 @@ def predictions_to_boxes(
     return _nms(candidates)
 
 
-def _end_to_end_boxes(pred: np.ndarray, letter: Letterbox, vocab: Vocabulary) -> list[Box]:
+def _end_to_end_boxes(pred: np.ndarray, letter: Letterbox, vocab: Vocabulary, floor: float) -> list[Box]:
     boxes: list[Box] = []
     for row in pred:
         confidence = float(row[4])
-        if confidence < CONFIDENCE_MIN:
+        if confidence < floor:
             continue
         info = vocab.lookup(int(row[5]))
         if info is None:

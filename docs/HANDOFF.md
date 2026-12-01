@@ -37,12 +37,19 @@ Real map needs `.env.local` (gitignored, never commit): `EXPO_PUBLIC_SUPABASE_UR
 
 **JS tests** (Node's own runner, no Jest):
 ```bash
-node --experimental-strip-types --test src/lib/veer.test.ts src/lib/height.test.ts
+node --experimental-strip-types --test src/lib/veer.test.ts src/lib/height.test.ts src/lib/sighting-bridge.test.ts
 node --experimental-strip-types --import ./src/lib/obstacle-map/test-resolve.mjs --test src/lib/obstacle-map/*.test.ts src/lib/routing/*.test.ts
 ```
-(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts at handoff: 28 + 70, all passing.
+(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts: 33 + 78, all passing.
 
-**Python** (`computer-vision/`): `python -m pip install -r requirements.txt`, then `python -m pytest detector tools -q` (110 passing). Viewer: `python viewer/server.py` → http://127.0.0.1:8080 (see `computer-vision/README.md` and `viewer/README.md`). Model weights are gitignored; `detector/download_model.py` and `tools/export_models.py` (needs `tools/.venv-export` with Ultralytics) create them.
+**Python** (`computer-vision/`): `python -m pip install -r requirements.txt`, then `python -m pytest detector tools -q` (140 passing).
+
+**Camera → map upload bridge** (laptop on the iPhone hotspot, ESP on a power bank):
+```bash
+cd computer-vision
+python viewer/server.py --lan --esp32 http://<camera-ip>     # e.g. http://172.20.10.6
+```
+`--lan` listens on the hotspot so the phone can send GPS (Windows asks to allow Python through the firewall: allow **Private networks**). `--esp32` starts on the collar stream instead of the webcam. The startup lines say whether uploads go to Supabase (needs `.env.local` at the repo root; the laptop reads the same file as the app) and which detector is loaded. Then start a walking session in the app (loaded from this laptop's Metro, not `--tunnel`, or set `EXPO_PUBLIC_STRIDER_BRIDGE_URL`). Status: `GET http://localhost:8080/api/mapping`; every report and its upload result: `computer-vision/logs/sightings-<date>.jsonl`. Viewer: `python viewer/server.py` → http://127.0.0.1:8080 (see `computer-vision/README.md` and `viewer/README.md`). Model weights are gitignored; `detector/download_model.py` and `tools/export_models.py` (needs `tools/.venv-export` with Ultralytics) create them.
 
 **Firmware:** Arduino CLI lives inside the Arduino IDE (not on PATH): `C:/Users/<you>/AppData/Local/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe`. FQBN `esp32:esp32:esp32cam:PartitionScheme=huge_app`.
 ```bash
@@ -77,10 +84,12 @@ All measured; details and tables in `computer-vision/firmware/README.md`.
 | Community map (Supabase) | **Connected and verified live** | `src/lib/obstacle-map/*`, `supabase/migrations/*` | 6/6 live checks; see section 7 |
 | Manual obstacle report | Built (by the map's author) | `src/app/report-obstacle.tsx` | Saves to Supabase when `.env.local` is set |
 | Height onboarding | Built, **not tried on a phone** | `src/app/height.tsx`, `src/lib/height.ts`, `src/lib/profile.ts` | Asked once after sign-in; Camera > Your height |
-| Camera → map sightings | Logic done + evaluated on dataset; **no upload path yet** | `computer-vision/detector/sightings.py` | ~15/16 real on ADVIO with YOLOE-26m + pole prompts |
+| Camera → map sightings | Logic done + evaluated on dataset | `computer-vision/detector/sightings.py` | ~15/16 real on ADVIO with YOLOE-26m + pole prompts |
+| Upload bridge (phone GPS → laptop detector → Supabase) | Built, unit-tested, endpoints checked; **not tried on a walk** | `detector/mapping.py`, `detector/supabase_client.py`, `viewer/server.py`, `src/hooks/use-sighting-bridge.ts` | See "Upload bridge" below |
+| Mapping model (YOLOE-26m + pole wordings) | In `tools/export_models.py` (`--only map`) and `vocab.MAP_PROMPTS`; bridge and `try_sightings.py` use it when present | `detector/weights/yoloe26m_map.onnx` | Live warnings keep the fast YOLOE-26n |
+| Warnings for mapped obstacles along a route | Built, unit-tested; **not tried on a phone** | `src/lib/routing/warnings.ts`, `src/hooks/use-route-warnings.ts` | ~30 m before, once each, with side |
 | Automatic camera tilt | Done, evaluated | `computer-vision/detector/tilt.py` | 1.2-1.7° median error per minute on ADVIO |
 | Live cane-level warnings | Laptop viewer only, thresholds untuned on the collar | `computer-vision/detector/pipeline.py`, `policy.py`, `corridor.py` | From before this work |
-| Warnings for mapped obstacles along a route | **Not built** (crossings are announced) | | Next step |
 | Models on the phone | **Not started** | | Needs a development build (not Expo Go) |
 | Battery / device status | Placeholder | `src/app/home.tsx` | "battery 82%" is fake |
 | Cue preferences | UI only | `src/app/cue-preferences.tsx` | Not wired into how cues are delivered |
@@ -111,6 +120,17 @@ All measured; details and tables in `computer-vision/firmware/README.md`.
 - **Detector choice for mapping:** on 72 hand-labelled ADVIO frames, YOLOE-26n with today's prompts found poles in 1/12 pole frames; **YOLOE-26m with extra pole wordings** ("metal bollard", "street post", "lamp post", "sign pole", "short post", "parking meter") found 10/12 with 3 false of 53, ~226 ms/frame on a laptop CPU. A 6.4 min street walk then gave 16 reports, ~15 real. Those candidate weights were exported to a scratch folder, **not** into `tools/export_models.py` yet (to do).
 - Geometry (`CameraGeometry`): default VGA (640×480, fx 614), height 1.3 m, tilt 10° until known. `for_frame()` scales fx with frame width; `with_pose()` applies height/tilt; `SightingReporter.update(frame_size=...)` follows the frame size.
 
+### Upload bridge (until models run on the phone)
+- **Phone** (`use-walk-fix.ts` → `use-sighting-bridge.ts`, pure parts in `src/lib/sighting-bridge.ts`): during an active session, POSTs `{lat, lng, accuracyM, courseDeg, speedMps, deviceId, bodyHeightM}` to `http://<laptop>:8080/api/fix` about once a second. The laptop address is the Metro host the app was loaded from (`Constants.expoConfig.hostUri`), or `EXPO_PUBLIC_STRIDER_BRIDGE_URL`. Fire-and-forget: a missing laptop only shows on the session screen's helper line ("Map camera: …").
+- **Heading is GPS course, not the compass:** the phone is in a pocket, so its compass says nothing about where the collar faces. The laptop uses the phone's course when moving ≥0.5 m/s, else the direction between fixes ≥3 m apart in the last 10 s, else the last walking direction.
+- **Laptop** (`detector/mapping.py`): only while fixes are fresh (≤3 s), takes the newest frame up to 5×/s for `TiltEstimator`, runs the mapping detector at ~2 Hz (decode floor 0.2, `sightings.MIN_BOX_CONFIDENCE`), feeds `SightingReporter` with the fix, the phone's device id and camera height from body height. Reports go to a retrying upload queue (network failures stay queued; map rejections are dropped and counted) and to `logs/sightings-<date>.jsonl`.
+- **Confidence scale:** the map rejects confidence < 0.5 (it means "how sure is this report"). The detector's raw scores for real poles are 0.15-0.6, so a report that passed the multi-frame gates is sent as `0.5 + (mean score − 0.25)`, capped at 1 (`sightings.map_confidence`). Before this, most camera reports would have been rejected.
+- **Upload:** `supabase_client.report_sighting` calls the same public `report_sighting` RPC with the same arguments as the app (`rpc_args` mirrors `supabase.ts`); key from the repo's `.env.local`; refuses an `sb_secret_` key.
+
+### Route obstacle warnings (`src/lib/routing/warnings.ts`)
+- `RouteWarner` starts from the obstacles found at planning (`route.obstacles`), refreshed with `obstaclesAlongRoute` every 60 s so new camera reports show up mid-walk.
+- Each GPS fix: progress along the route (`locateOnRoute`); an obstacle ≤30 m ahead is spoken once ("Low branch ahead, on the right."), side from the route segment nearest it (≤3 m from the line = "ahead"). Never announced once ≥10 m behind; quiet with a fix worse than 30 m or more than 40 m off the route; held while a crossing is in progress so veer cues are heard.
+
 ### Height and tilt (no user calibration)
 - Height: asked once after sign-in (`src/app/height.tsx`, spoken question; typed, keyboard-dictated, or Taller/Shorter by the inch). `src/lib/height.ts` parses "5'9", "5 foot 9", "five foot nine", "175 cm", "1.75", "69 inches"… Collar height = **0.72 × body height** (same ratio in `tilt.py`'s `camera_height_from_body_height`). Stored on the phone (`src/lib/profile.ts`, AsyncStorage). Not yet sent anywhere: the upload bridge should carry it.
 - Tilt: `tilt.py`'s `TiltEstimator` reads it from walking (essential-matrix travel direction vs viewing direction; median over walking frames; standing still skipped). `tools/eval_tilt.py` on ADVIO: 1.2-1.7° median, 3.4° worst per minute. `tools/try_sightings.py --auto-tilt --body-height 1.75` runs the mapping chain the way the app will.
@@ -138,11 +158,9 @@ All measured; details and tables in `computer-vision/firmware/README.md`.
 
 1. **Real-walk test of what's untested** (phone only, no ESP): Crosswalk assistance → pick a route → Start session, phone in a trouser pocket, cross a few streets. Check "Crossing ahead" near crossings, "Crossing." on stepping off, veer cues, silence on sidewalks. Also try the height question after a fresh sign-in.
 2. **Record a collar walk** past poles/bins/cones/signs: ESP on a **power bank** (laptop USB is too weak), laptop in a backpack on the hotspot running `tools/record.py`; then `tools/try_sightings.py --auto-tilt --body-height <m>` on it. First real-footage check of mapping.
-3. **Upload bridge** (camera sightings → Supabase), until models run on the phone: the app POSTs GPS fix + compass heading (+ body height) to the laptop viewer each second while walking; the viewer runs the mapping detector at VGA ~2 fps, `SightingReporter` builds reports, and the laptop calls `report_sighting` (REST `POST {url}/rest/v1/rpc/report_sighting` with the publishable key). Device id: reuse the phone's (`src/lib/obstacle-map/device-id.ts`).
-4. **"Obstacle ahead" warnings** during a session from the map: `obstaclesAlongRoute` for the active route + GPS progress → speak "Low branch ahead, on the right" ~30 m before.
-5. **Make YOLOE-26m + pole prompts the mapping model** in `tools/export_models.py` and `detector/vocab.py` (extra prompts map to `pole`); keep the fast model for live warnings.
-6. **Models on the phone** (big): development build (`eas build --profile development`), ONNX Runtime or Core ML, check speed on an iPhone.
-7. Smaller loose ends: the firmware's Wi-Fi scan after a failed join prints `-2`; the camera only joins the hotspot at boot (retry in the background instead of needing RST); "Class to Library" in Navigate isn't a real saved route; `expo-doctor` reports 13 packages a few patches behind SDK 58 (pre-existing); cue preferences not wired; battery is fake.
+3. ~~Upload bridge~~, ~~"Obstacle ahead" warnings~~, ~~YOLOE-26m mapping model~~: built (see section 6). **Try them on a walk:** viewer with `--lan --esp32`, session with a route, phone in pocket; check the helper line says "Map camera: N found, N uploaded", the jsonl log, and that a pole you walked past shows up in Community. Walk the same route again (or have a second phone) to hear "… ahead, on the …".
+4. **Models on the phone** (big): development build (`eas build --profile development`), ONNX Runtime or Core ML, check speed on an iPhone.
+5. Smaller loose ends: the firmware's Wi-Fi scan after a failed join prints `-2`; the camera only joins the hotspot at boot (retry in the background instead of needing RST); "Class to Library" in Navigate isn't a real saved route; `expo-doctor` reports 13 packages a few patches behind SDK 58 (pre-existing); cue preferences not wired; battery is fake.
 
 ## 10. Conventions used so far
 

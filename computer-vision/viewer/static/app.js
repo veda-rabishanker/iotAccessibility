@@ -298,7 +298,20 @@
       input.value = "";
     }
     await loadDetectors();
-    await selectWebcam();
+    // Keep the source the server is already on (`server.py --esp32` starts on the collar
+    // camera); switching to the webcam here would starve the map upload bridge.
+    var current = "webcam";
+    try {
+      var cue = await (await fetch("/api/cue", { cache: "no-store" })).json();
+      current = cue.camera || "webcam";
+    } catch (err) {
+      current = "webcam";
+    }
+    if (current === "esp32" && input.value) {
+      await selectEsp32(input.value);
+    } else {
+      await selectWebcam();
+    }
     await refreshCue();
     window.setInterval(refreshCue, 500);
   }

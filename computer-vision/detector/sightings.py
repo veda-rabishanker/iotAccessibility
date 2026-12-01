@@ -56,6 +56,11 @@ MAX_DISTANCE_M = 15.0
 MAX_REPORT_DISTANCE_M = 8.0
 DEFAULT_DISTANCE_M = 4.0
 OVERHEAD_DISTANCE_M = 3.0
+# The map (report_sighting / rules.ts) rejects confidence below 0.5: its scale means "how sure
+# is this report", after multi-frame confirmation. The open-vocabulary detector's raw scores
+# run low (real bollards 0.15-0.6), so a report that passed the gates above starts at the
+# map's floor and rises one-for-one with the mean box score: mean 0.25 -> 0.5, 0.75+ -> 1.
+MAP_CONFIDENCE_FLOOR = 0.5
 # Within this many degrees of straight ahead counts as "ahead".
 AHEAD_DEG = 10.0
 EARTH_M_PER_DEG_LAT = 111_320.0
@@ -248,11 +253,17 @@ class SightingReporter:
             "location": {"lat": round(lat, 7), "lng": round(lng, 7)},
             "accuracyM": round(accuracy, 1),
             "side": rel.side,
-            "confidence": round(cand.confidence_sum / cand.hits, 2),
+            "confidence": map_confidence(cand.confidence_sum / cand.hits),
             "seenAt": seen_at.isoformat().replace("+00:00", "Z"),
             "deviceId": self.device_id,
             "source": "camera",
         }
+
+
+def map_confidence(mean_box_confidence: float) -> float:
+    """The map's confidence for a confirmed track with this mean detector score."""
+    lifted = MAP_CONFIDENCE_FLOOR + (mean_box_confidence - MIN_MEAN_CONFIDENCE)
+    return round(min(1.0, max(MAP_CONFIDENCE_FLOOR, lifted)), 2)
 
 
 def _closer(new: Box, old: Box, kind: str) -> bool:

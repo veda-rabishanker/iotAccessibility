@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Local web viewer for the walking cue from the laptop webcam or the ESP32-CAM.
 
-Bind to 127.0.0.1. Both sources run the detector and depth models; ``/webcam``
+Binds to 127.0.0.1 unless ``--lan`` is given; ``--lan`` also listens on the hotspot so the
+phone can send its GPS fix (``POST /api/fix``) for the community-map upload bridge
+(detector/mapping.py; status at ``GET /api/mapping``). Both sources run the detector and depth models; ``/webcam``
 serves the annotated frames for either. ``/stream`` still proxies the raw
 ESP32 bytes, but the camera allows one stream, so the page does not open it
 while the detector is reading the ESP32.
@@ -9,6 +11,7 @@ while the detector is reading the ESP32.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -34,7 +37,12 @@ MODES = ("general", "crosswalk", "depth")
 if str(DETECTOR_DIR) not in sys.path:
     sys.path.insert(0, str(DETECTOR_DIR))
 
+from mapping import MappingBridge  # noqa: E402
 from pipeline import PIPELINE  # noqa: E402
+from supabase_client import load_config  # noqa: E402
+
+# Created in main(), after reading the Supabase settings.
+BRIDGE: MappingBridge | None = None
 
 UNREACHABLE = (
     "Camera unreachable. Join the Strider-CAM Wi-Fi, or enter the camera address."
@@ -327,6 +335,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_cue()
             elif path == "/api/detectors":
                 self._send_json(200, {"detectors": PIPELINE.detectors()})
+            elif path == "/api/mapping":
+                self._send_json(200, BRIDGE.status() if BRIDGE else {"configured": False, "active": False})
             elif path.startswith("/static/"):
                 resolved = static_file(path)
                 if resolved is None:
@@ -354,6 +364,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._set_choice("overlay", PIPELINE.set_overlay, "overlay must be boxes or depth.")
             elif path == "/api/mark":
                 self._set_choice("kind", PIPELINE.mark, "kind must be false-alert or missed.")
+            elif path == "/api/fix":
+                self._set_fix()
             else:
                 self._send_text(404, "Not found\n")
                 return
@@ -395,6 +407,18 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length else b""
         parsed = _json_dict(raw)
         return parsed
+
+    def _set_fix(self) -> None:
+        data = self._read_json_object()
+        if BRIDGE is None:
+            self._send_json(503, {"ok": False, "detail": "Mapping bridge not running."})
+            return
+        try:
+            status = BRIDGE.set_fix(data)
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "detail": str(exc)})
+            return
+        self._send_json(200, {"ok": True, **status})
 
     def _set_source(self) -> None:
         data = self._read_json_object()
@@ -619,22 +643,57 @@ def _port_from_env() -> int:
     return port
 
 
+def _lan_addresses() -> list[str]:
+    """This laptop's IPv4 addresses other than loopback, for the startup hint."""
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        return []
+    return sorted({info[4][0] for info in infos if not info[4][0].startswith("127.")})
+
+
 def main() -> None:
-    raw_camera = os.environ.get("CAMERA_URL", "").strip() or DEFAULT_CAMERA
+    global BRIDGE
+    parser = argparse.ArgumentParser(description="Strider vision viewer and map upload bridge.")
+    parser.add_argument("--lan", action="store_true",
+                        help="also listen on the hotspot/LAN so the phone can send GPS fixes")
+    parser.add_argument("--esp32", metavar="URL", default=None,
+                        help="start on the ESP32 stream instead of the webcam, e.g. http://172.20.10.6")
+    args = parser.parse_args()
+
+    raw_camera = args.esp32 or os.environ.get("CAMERA_URL", "").strip() or DEFAULT_CAMERA
     try:
         stream_url, _base = CAMERA.set_url(raw_camera)
     except CameraError:
         raise SystemExit("CAMERA_URL must be an http or https address.") from None
 
+    host = "0.0.0.0" if args.lan else HOST
     port = _port_from_env()
     try:
-        server = ViewerServer((HOST, port), Handler)
+        server = ViewerServer((host, port), Handler)
     except OSError as exc:
-        raise SystemExit(f"Could not bind http://{HOST}:{port}: {exc}") from exc
+        raise SystemExit(f"Could not bind http://{host}:{port}: {exc}") from exc
+
+    try:
+        config = load_config()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    BRIDGE = MappingBridge(PIPELINE.latest_frame, config)
 
     PIPELINE.start()
-    print(f"Viewer at http://{HOST}:{port}", flush=True)
-    print(f"Camera stream {stream_url}", flush=True)
+    if args.esp32:
+        PIPELINE.set_source_esp32(stream_url)
+    BRIDGE.start()
+    print(f"Viewer at http://127.0.0.1:{port}", flush=True)
+    if args.lan:
+        for address in _lan_addresses():
+            print(f"Phone can reach it at http://{address}:{port}", flush=True)
+    print(f"Camera stream {stream_url}" + ("" if args.esp32 else " (page starts on the webcam)"), flush=True)
+    status = BRIDGE.status()
+    print(f"Map uploads: {'Supabase' if status['configured'] else 'OFF (no .env.local); logged only'}"
+          f", detector {status['detector'] or 'MISSING (export the models)'}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

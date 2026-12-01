@@ -131,6 +131,7 @@ class Pipeline:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._frame: np.ndarray | None = None
+        self._frame_seq = 0  # Counts captured frames, so readers can skip one they have seen.
         self._jpeg: bytes | None = None
         self._cue: Cue = quiet("camera-missing")
         self._last_obstacle: Cue | None = None
@@ -214,6 +215,13 @@ class Pipeline:
         with self._lock:
             last, detector, source = self._last_spoken, self._detector, self._source
         return self._log.mark(kind, last, detector, source)
+
+    def latest_frame(self) -> tuple[np.ndarray, int] | None:
+        """The newest camera frame (a copy) and its sequence number, or None."""
+        with self._lock:
+            if self._frame is None or not self._camera_opened:
+                return None
+            return self._frame.copy(), self._frame_seq
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -306,6 +314,7 @@ class Pipeline:
                 failed = 0
                 with self._lock:
                     self._frame = frame
+                    self._frame_seq += 1
                     self._camera_opened = True
                 continue
             failed += 1

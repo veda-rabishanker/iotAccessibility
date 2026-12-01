@@ -1,9 +1,11 @@
 """Detector class vocabularies: what each output index means to a walker.
 
-Two vocabularies exist. ``COCO`` is used by the stock YOLO26n / YOLO11n
-weights. ``WALK`` is the list of text prompts baked into the exported YOLOE
-model; its order is the model's class order, so the export script imports
-this list and the runtime checks the exported prompt file against it.
+Three vocabularies exist. ``COCO`` is used by the stock YOLO26n / YOLO11n
+weights. ``WALK`` is the list of text prompts baked into the exported YOLOE-26n
+model for live warnings; its order is the model's class order, so the export
+script imports this list and the runtime checks the exported prompt file
+against it. ``MAP`` is ``WALK`` plus extra pole wordings, baked into the larger
+YOLOE-26m model used only for the community map (slower, finds far more poles).
 """
 
 from __future__ import annotations
@@ -98,14 +100,60 @@ SPOKEN_BY_CLASS: dict[str, str] = {
 }
 
 
+# Extra wordings for the mapping model. On 72 hand-labelled ADVIO street frames, YOLOE-26n
+# with WALK found poles in 1 of 12 pole frames; YOLOE-26m with these added found 10 of 12
+# (3 false of 53). Every one of them means "pole".
+MAP_EXTRA_POLE_PROMPTS: list[str] = [
+    "metal bollard",
+    "street post",
+    "lamp post",
+    "sign pole",
+    "short post",
+    "parking meter",
+]
+
+MAP_PROMPTS: list[tuple[str, ClassInfo]] = [
+    *WALK_PROMPTS,
+    *((prompt, _POLE) for prompt in MAP_EXTRA_POLE_PROMPTS),
+]
+
+MAP = Vocabulary(
+    name="map",
+    by_index={index: info for index, (_prompt, info) in enumerate(MAP_PROMPTS)},
+    size=len(MAP_PROMPTS),
+)
+
+
 def walk_prompts() -> list[str]:
     return [prompt for prompt, _info in WALK_PROMPTS]
 
 
-def prompts_match(prompt_file: Path) -> bool:
-    """True when an exported model's prompt file lists exactly ``WALK_PROMPTS``."""
+def map_prompts() -> list[str]:
+    return [prompt for prompt, _info in MAP_PROMPTS]
+
+
+def read_prompts(prompt_file: Path) -> list[str] | None:
+    """The prompt list saved next to an exported YOLOE model, or None if unreadable."""
     try:
         data = json.loads(prompt_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    return isinstance(data, dict) and data.get("prompts") == walk_prompts()
+        return None
+    prompts = data.get("prompts") if isinstance(data, dict) else None
+    if not isinstance(prompts, list) or not all(isinstance(p, str) for p in prompts):
+        return None
+    return prompts
+
+
+def prompts_match(prompt_file: Path, expected: list[str] | None = None) -> bool:
+    """True when an exported model's prompt file lists exactly ``expected``
+    (default ``WALK_PROMPTS``)."""
+    return read_prompts(prompt_file) == (walk_prompts() if expected is None else expected)
+
+
+def vocab_from_prompts(name: str, prompts: list[str]) -> Vocabulary:
+    """Class meanings for a model exported with these prompts. Known prompts keep their
+    meaning; any other wording counts as a pole (the only kind extra wordings were added
+    for)."""
+    meaning = dict(MAP_PROMPTS)
+    infos = [meaning.get(prompt, _POLE) for prompt in prompts]
+    return Vocabulary(name, dict(enumerate(infos)), len(prompts))

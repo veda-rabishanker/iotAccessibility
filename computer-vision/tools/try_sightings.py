@@ -21,25 +21,22 @@ import onnxruntime as ort
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "detector"))
-import yolo  # noqa: E402
-from sightings import CameraGeometry, Fix, SightingReporter  # noqa: E402
+from sightings import MIN_BOX_CONFIDENCE, CameraGeometry, Fix, SightingReporter  # noqa: E402
 from tilt import TiltEstimator, camera_height_from_body_height  # noqa: E402
-from vocab import WALK, WALK_PROMPTS, Vocabulary  # noqa: E402
+from mapping import mapping_detector  # noqa: E402
+from vocab import WALK, Vocabulary, read_prompts, vocab_from_prompts  # noqa: E402
 from yolo import letterbox, predictions_to_boxes  # noqa: E402 (after sys.path)
 
-WEIGHTS = HERE / "detector" / "weights" / "yoloe26n_walk.onnx"
+# The mapping model (YOLOE-26m + pole wordings) when exported, else the live YOLOE-26n.
+_DEFAULT = mapping_detector()
+WEIGHTS = _DEFAULT[0] if _DEFAULT else HERE / "detector" / "weights" / "yoloe26n_walk.onnx"
 
 
 def vocab_for(weights: Path) -> Vocabulary:
     """Class meanings for an exported model, from its prompt file. Prompts beyond Strider's
     list (extra wordings like "metal bollard") count as poles."""
-    prompt_file = weights.with_suffix(".json")
-    if not prompt_file.exists():
-        return WALK
-    prompts = json.loads(prompt_file.read_text())["prompts"]
-    meaning = dict(WALK_PROMPTS)
-    infos = [meaning.get(p, meaning["pole"]) for p in prompts]
-    return Vocabulary(weights.stem, dict(enumerate(infos)), len(prompts))
+    prompts = read_prompts(weights.with_suffix(".json"))
+    return WALK if prompts is None else vocab_from_prompts(weights.stem, prompts)
 
 
 def gps_track(path: Path) -> np.ndarray:
@@ -93,7 +90,6 @@ def main() -> None:
     session = ort.InferenceSession(str(args.weights), providers=["CPUExecutionProvider"])
     name = session.get_inputs()[0].name
     reporter = SightingReporter("advio-test", camera=camera)
-    yolo.CONFIDENCE_MIN = 0.2  # Mapping keeps low-scoring static boxes; see sightings.py.
     start = datetime(2018, 1, 1, tzinfo=timezone.utc)
     heading, reports, crops, seen = None, [], [], {}
     for row in rows:
@@ -112,7 +108,8 @@ def main() -> None:
         boxed = letterbox(frame)
         rgb = cv2.cvtColor(boxed.image, cv2.COLOR_BGR2RGB)
         tensor = (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
-        boxes = predictions_to_boxes(session.run(None, {name: tensor})[0], boxed, vocab)
+        boxes = predictions_to_boxes(session.run(None, {name: tensor})[0], boxed, vocab,
+                                     min_confidence=MIN_BOX_CONFIDENCE)
         fix, heading = fix_at(gps, t, heading)
         for report in reporter.update(boxes, t, fix, seen_at=start + timedelta(seconds=t)):
             report["frame"] = int(row["index"])  # Extra fields for checking; not uploaded.
