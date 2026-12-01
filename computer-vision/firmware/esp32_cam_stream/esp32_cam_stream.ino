@@ -2,7 +2,7 @@
 // GPIO 4 is the flash LED and is tied to the camera data/SD lines.
 // Do not drive it; toggling it can crash the sensor.
 //
-// Port 80: GET /status (JSON), GET /control?size=QVGA&quality=15
+// Port 80: GET /status (JSON), GET /control?size=VGA&quality=12&flip=0
 // Port 81: GET /stream (multipart MJPEG), on its own server so port 80 stays responsive.
 
 #include <ESPmDNS.h>
@@ -56,9 +56,12 @@ static const wifi_power_t TX_POWER = WIFI_POWER_8_5dBm;
 // fix; it also lowers the sensor's own top frame rate, which Wi-Fi limits anyway.
 static const int XCLK_MHZ = 8;
 
-// Small frames stream fastest. QVGA is enough for the detector (it upsamples) and depth.
-static const framesize_t DEFAULT_SIZE = FRAMESIZE_QVGA;
-static const int DEFAULT_QUALITY = 15;  // 4..63, lower = sharper and bigger
+// VGA matches the detector's 640 px input and streams a steady 10 fps at 8 MHz on a
+// charger (~180 KB/s, half the link). QVGA gives 20 fps but the detector misses small
+// things in it; SVGA and up drop to 5 fps or less (the OV2640's own timing) for detail the
+// 640 px detector mostly can't use. See README "Frame size".
+static const framesize_t DEFAULT_SIZE = FRAMESIZE_VGA;
+static const int DEFAULT_QUALITY = 12;  // 4..63, lower = sharper and bigger
 
 struct SizeOption {
   const char *name;
@@ -69,14 +72,21 @@ static const SizeOption SIZE_OPTIONS[] = {
     {"QVGA", FRAMESIZE_QVGA},    // 320x240
     {"HVGA", FRAMESIZE_HVGA},    // 480x320
     {"VGA", FRAMESIZE_VGA},      // 640x480
+    {"SVGA", FRAMESIZE_SVGA},    // 800x600
+    {"XGA", FRAMESIZE_XGA},      // 1024x768
+    {"HD", FRAMESIZE_HD},        // 1280x720
+    {"SXGA", FRAMESIZE_SXGA},    // 1280x1024
+    {"UXGA", FRAMESIZE_UXGA},    // 1600x1200 (OV2640 maximum)
 };
 
 static char g_ip[16] = "0.0.0.0";
 static char g_id[5] = "0000";
 static char g_hostname[32] = "strider-cam";
 static const char *g_mode = "ap";
-static const char *g_framesize = "QVGA";
-static framesize_t g_max_size = FRAMESIZE_VGA;  // Largest size the frame buffers can hold.
+static const char *g_framesize = "VGA";
+static bool g_flip = false;  // Rotate the picture 180 degrees (board mounted upside down).
+static framesize_t g_max_size = FRAMESIZE_UXGA;  // Largest size the frame buffers can hold.
+static const char *g_sensor = "unknown";        // Camera chip, from its product id.
 static int g_quality = DEFAULT_QUALITY;
 
 // ---- Wi-Fi ----------------------------------------------------------------
@@ -194,9 +204,10 @@ static bool start_camera() {
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = XCLK_MHZ * 1000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  // Buffers are sized for the frame size given here, so allocate for VGA and then drop
-  // to the default size; /control can go back up to VGA without overflowing them.
-  config.frame_size = FRAMESIZE_VGA;
+  // Buffers are sized for the frame size given here, so allocate for UXGA (two JPEG buffers
+  // fit easily in the 4 MB PSRAM) and then drop to the default size; /control can then
+  // switch to any size up to UXGA live without overflowing them.
+  config.frame_size = FRAMESIZE_UXGA;
   config.jpeg_quality = DEFAULT_QUALITY;
   config.fb_count = 2;
   config.fb_location = CAMERA_FB_IN_PSRAM;
@@ -217,8 +228,14 @@ static bool start_camera() {
     return false;
   }
   sensor_t *sensor = esp_camera_sensor_get();
+  switch (sensor->id.PID) {
+    case OV2640_PID: g_sensor = "OV2640"; break;
+    case OV3660_PID: g_sensor = "OV3660"; break;
+    case OV5640_PID: g_sensor = "OV5640"; break;
+    default: g_sensor = "unknown"; break;
+  }
   sensor->set_framesize(sensor, DEFAULT_SIZE);
-  Serial.printf("Camera: xclk %d MHz\n", XCLK_MHZ);
+  Serial.printf("Camera: %s (PID 0x%x), xclk %d MHz\n", g_sensor, sensor->id.PID, XCLK_MHZ);
   return true;
 }
 
@@ -350,13 +367,13 @@ static esp_err_t speed_handler(httpd_req_t *req) {
 static esp_err_t status_handler(httpd_req_t *req) {
   // Signal strength in dBm (closer to 0 is stronger); 0 when the camera is the hotspot.
   int rssi = (g_mode[0] == 's' && WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
-  char body[256];
+  char body[320];
   int n = snprintf(body, sizeof(body),
                    "{\"ok\":true,\"device\":\"strider\",\"role\":\"%s\",\"id\":\"%s\",\"name\":\"%s.local\","
                    "\"ip\":\"%s\",\"mode\":\"%s\",\"framesize\":\"%s\",\"quality\":%d,"
-                   "\"stream_port\":%u,\"rssi\":%d}",
+                   "\"stream_port\":%u,\"rssi\":%d,\"sensor\":\"%s\",\"xclk_mhz\":%d,\"flip\":%s}",
                    DEVICE_ROLE, g_id, g_hostname, g_ip, g_mode, g_framesize, g_quality,
-                   (unsigned)STREAM_PORT, rssi);
+                   (unsigned)STREAM_PORT, rssi, g_sensor, XCLK_MHZ, g_flip ? "true" : "false");
   if (n < 0 || (size_t)n >= sizeof(body)) {
     return httpd_resp_send_500(req);
   }
@@ -372,7 +389,7 @@ static esp_err_t control_handler(httpd_req_t *req) {
   char value[16] = {0};
   sensor_t *sensor = esp_camera_sensor_get();
   if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
-    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Use /control?size=QVGA&quality=15");
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Use /control?size=VGA&quality=12&flip=0");
   }
   if (httpd_query_key_value(query, "size", value, sizeof(value)) == ESP_OK) {
     const SizeOption *match = nullptr;
@@ -382,7 +399,7 @@ static esp_err_t control_handler(httpd_req_t *req) {
       }
     }
     if (match == nullptr || sensor->set_framesize(sensor, match->size) != 0) {
-      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "size must be QQVGA, QVGA, HVGA or VGA");
+      return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "size must be QQVGA, QVGA, HVGA, VGA, SVGA, XGA, HD, SXGA or UXGA");
     }
     g_framesize = match->name;
   }
@@ -394,7 +411,14 @@ static esp_err_t control_handler(httpd_req_t *req) {
     sensor->set_quality(sensor, quality);
     g_quality = quality;
   }
-  Serial.printf("Control: %s q%d\n", g_framesize, g_quality);
+  // flip=1 turns the picture 180 degrees in the sensor (no speed cost), for a board mounted
+  // upside down. Detectors trained on upright photos miss nearly everything upside down.
+  if (httpd_query_key_value(query, "flip", value, sizeof(value)) == ESP_OK) {
+    g_flip = strcmp(value, "1") == 0;
+    sensor->set_vflip(sensor, g_flip ? 1 : 0);
+    sensor->set_hmirror(sensor, g_flip ? 1 : 0);
+  }
+  Serial.printf("Control: %s q%d flip %d\n", g_framesize, g_quality, g_flip ? 1 : 0);
   return status_handler(req);
 }
 

@@ -64,13 +64,22 @@ EARTH_M_PER_DEG_LAT = 111_320.0
 @dataclass(frozen=True)
 class CameraGeometry:
     """Where the camera sits and how it sees. Defaults: a chest-height collar camera
-    tilted slightly down, ESP32-CAM QVGA with its stock lens (~55 degrees across)."""
+    tilted slightly down, ESP32-CAM at VGA (the firmware default) with its stock lens
+    (~55 degrees across). Height and tilt are guesses until the collar is calibrated."""
 
-    width: int = 320
-    height: int = 240
-    fx: float = 307.0  # pixels; width / 2 / tan(hfov / 2)
+    width: int = 640
+    height: int = 480
+    fx: float = 614.0  # pixels; width / 2 / tan(hfov / 2)
     camera_height_m: float = 1.3
     pitch_down_deg: float = 10.0
+
+    def for_frame(self, width: int, height: int) -> "CameraGeometry":
+        """The same camera at another frame size: the field of view stays, so the focal
+        length in pixels scales with the width (QVGA has half VGA's fx)."""
+        if (width, height) == (self.width, self.height):
+            return self
+        return CameraGeometry(width=width, height=height, fx=self.fx * width / self.width,
+                              camera_height_m=self.camera_height_m, pitch_down_deg=self.pitch_down_deg)
 
 
 @dataclass(frozen=True)
@@ -161,7 +170,11 @@ class SightingReporter:
     last_view: tuple[Box, float, Relative] | None = None
 
     def update(self, boxes: list[Box], now: float, fix: Fix | None,
-               seen_at: datetime | None = None) -> list[dict]:
+               seen_at: datetime | None = None, frame_size: tuple[int, int] | None = None) -> list[dict]:
+        """``frame_size`` (width, height) of the frame the boxes came from; the camera
+        geometry follows it, so a QVGA or HD frame is not measured as VGA."""
+        if frame_size is not None:
+            self.camera = self.camera.for_frame(*frame_size)
         self._candidates = [c for c in self._candidates if now - c.last_seen <= GAP_SECONDS]
         self._recent = [r for r in self._recent if now - r[2] <= DEDUPE_SECONDS]
         limit = MATCH_FRACTION * self.camera.width

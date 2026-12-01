@@ -31,6 +31,23 @@ The sketch runs the camera at **8 MHz** (`XCLK_MHZ`), not the usual 20 MHz. At 2
 | VGA stream | 4.3 fps, gaps up to 0.9 s | 10.0 fps, worst gap 0.15 s |
 | 1 MB plain data, camera on | 12 KB/s | 346 KB/s |
 
+## Frame size
+
+Default **VGA (640×480), quality 12**: it matches the obstacle detector's 640 px input and streams a steady 10 fps. Measured from a laptop over an iPhone hotspot, on a phone charger, OV2640 at 8 MHz (10 s per setting):
+
+| Size | Pixels | fps | KB/s | KB/frame (q12) | Worst gap |
+|---|---|---|---|---|---|
+| QVGA | 320×240 | 20 | 120–150 | 8 | 0.1 s |
+| HVGA / VGA | 480×320 / 640×480 | 10 | 80–180 | 11 / 18 | 0.2 s |
+| SVGA | 800×600 | 7–10 | ~200 | 27 | 0.5 s |
+| XGA / HD | 1024×768 / 1280×720 | 5 | 150–230 | 36 / 45 | 0.4 s |
+| SXGA | 1280×1024 | 4 | 200–230 | 55 | 0.6 s |
+| UXGA | 1600×1200 | 2–3 | up to 240 | 78 | 1.8 s |
+
+The steps (20 → 10 → 5 fps) are the OV2640's own timing at this clock, not Wi-Fi (the link carries ~350 KB/s). QVGA is too small for the detector (it missed a bottle at arm's length that VGA and up found). Above VGA the detector shrinks frames to 640 px anyway; larger sizes may help mapping distant things, untested on real walks. The firmware allocates buffers for UXGA, so any size can be switched live.
+
+**Orientation matters more than size**: with the picture upside down the detector scored that bottle 0.01–0.11; the right way up, 0.46–0.85. If the board ever has to be mounted upside down, use `/control?flip=1`.
+
 ## Power
 
 Give the board a solid **5 V, 1 A** supply. The camera plus Wi-Fi draw current spikes that a laptop USB port does not hold: on one, this board streamed **3–6 fps (~25 KB/s)**; on a 1 A phone charger, **12–22 fps**, with the same firmware. Starved, the board still connects and answers `/status`, so it looks like a Wi-Fi or app problem. A **470–1000 µF capacitor across 5V and GND** at the board smooths the spikes. On the collar, use a 5 V regulator or power-bank module rated for at least 1 A.
@@ -73,10 +90,10 @@ Two servers, so a running stream never blocks status or control:
 | 81 | `/stream` | multipart MJPEG (`boundary=frame`), always the newest frame |
 | 81 | `/stream?raw=1` | The same bytes labelled `application/octet-stream`. The app uses this: iOS splits a multipart response into separate responses, which stalls `fetch()` after one frame. |
 | 81 | `/speed` | 1 MB of filler for a throughput check (see Power). `?cam=off` stops the camera first. |
-| 80 | `/status` | JSON `{"ok":true,"device":"strider","role":"cam","id":"3fa2","name":"strider-cam-3fa2.local","ip":"...","mode":"ap"\|"sta","framesize":"QVGA","quality":15,"stream_port":81,"rssi":-45}` |
-| 80 | `/control?size=QVGA&quality=15` | Changes resolution (`QQVGA`, `QVGA`, `HVGA`, `VGA`) and JPEG quality (4–63, lower is sharper and bigger) live; not saved across reboots. Returns `/status`. |
+| 80 | `/status` | JSON `{"ok":true,"device":"strider","role":"cam","id":"3fa2","name":"strider-cam-3fa2.local","ip":"...","mode":"ap"\|"sta","framesize":"VGA","quality":12,"stream_port":81,"rssi":-45,"sensor":"OV2640","xclk_mhz":8,"flip":false}` |
+| 80 | `/control?size=VGA&quality=12&flip=0` | Changes resolution (`QQVGA`, `QVGA`, `HVGA`, `VGA`, `SVGA`, `XGA`, `HD`, `SXGA`, `UXGA`), JPEG quality (4–63, lower is sharper and bigger) and `flip` (1 = turn the picture 180°, for a board mounted upside down) live; not saved across reboots. Returns `/status`. |
 
-Defaults: QVGA (320×240), quality 15. `rssi` is the Wi-Fi signal in dBm (−40 to −60 is normal; above about −20 the board is too close to the phone). Serial prints `Stream: X fps, Y KB/s` every 5 seconds while someone is watching.
+Defaults: VGA (640×480), quality 12, not flipped (see Frame size). `rssi` is the Wi-Fi signal in dBm (−40 to −60 is normal; above about −20 the board is too close to the phone). Serial prints `Stream: X fps, Y KB/s` every 5 seconds while someone is watching.
 
 Open `http://<camera-ip>:81/stream` in Safari or Chrome to watch the raw stream.
 
