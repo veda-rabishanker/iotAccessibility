@@ -201,3 +201,22 @@ export function extraDistance(route: PlannedRoute, shortest: PlannedRoute): numb
 }
 
 export { distanceM };
+
+/** GPS error on a phone is often 5-15 m; arm a crossing within this of its kerb. */
+export const ARM_RADIUS_M = 30;
+
+/** The route crossing whose kerb is nearest `here`, and how far it is, or null if none. */
+export function nearestCrossing(here: LatLng, crossings: readonly RouteCrossing[]): { crossing: RouteCrossing; distanceM: number } | null {
+  let best: { crossing: RouteCrossing; distanceM: number } | null = null;
+  for (const c of crossings) {
+    const d = Math.min(distanceM(here, c.start), distanceM(here, c.end));
+    if (!best || d < best.distanceM) best = { crossing: c, distanceM: d };
+  }
+  return best;
+}
+
+/** "Crossing ahead, with traffic lights." */
+export function crossingAheadSpoken(c: RouteCrossing): string {
+  const how = { 'traffic-signals': ', with traffic lights', marked: ', marked crosswalk', unmarked: ', no markings', unknown: '' }[c.kind];
+  return `Crossing ahead${how}.`;
+}

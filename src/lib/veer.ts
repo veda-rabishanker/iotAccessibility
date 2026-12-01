@@ -242,11 +242,14 @@ export type CrossingEvent =
  * `turnEndDeg` or more, stopping for `stopEndS`, or `maxCrossS` passing ends it.
  *
  * Feed it every gyroscope sample: `rate` is the gyro magnitude (rad/s), `heading` the
- * tracker's heading (degrees, positive = right). Arming near known crossings only (from
- * the route) comes with routing; until then any stop arms it.
+ * tracker's heading (degrees, positive = right). Set `armed` to limit starts to known
+ * crossings (from the route); it is true by default, so any stop arms it.
  */
 export class CrossingAssist {
   state: CrossingState = 'walking';
+  /** Whether a stop may start a crossing. With a planned route, the app sets this from GPS
+   * (near one of the route's crossings); without one it stays true, so any stop arms it. */
+  armed = true;
   readonly monitor: VeerMonitor;
   private activity = 0;
   private lastT: number | null = null;
@@ -301,7 +304,7 @@ export class CrossingAssist {
       this.state = 'standing';
       this.candidate = this.stillBuf.reduce((a, s) => a + s.h, 0) / this.stillBuf.length;
     }
-    if (this.state === 'standing' && movingFor >= this.o.moveS && this.candidate !== null) {
+    if (this.state === 'standing' && this.armed && movingFor >= this.o.moveS && this.candidate !== null) {
       this.state = 'crossing';
       this.crossStart = t;
       this.offsets = [];

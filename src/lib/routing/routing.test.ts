@@ -9,7 +9,10 @@ import { HOME_TO_CLASS } from '../obstacle-map/placeholder-routes';
 import { distanceM, routeLengthM } from '../obstacle-map/rules';
 import type { LatLng } from '../obstacle-map/types';
 import {
+  ARM_RADIUS_M,
   avoidAreas,
+  crossingAheadSpoken,
+  nearestCrossing,
   crossingKind,
   crossingsFromEdges,
   decodePolyline,
@@ -253,5 +256,27 @@ describe('planner', () => {
   test('no walking route found gives an empty plan', async () => {
     const plan = await planRoutes(START, END, deps([[]]));
     assert.deepEqual(plan.routes, []);
+  });
+});
+
+describe('arming', () => {
+  const north = (m: number) => ({ lat: START.lat + m / 111_320, lng: START.lng });
+  const line = Array.from({ length: 31 }, (_, i) => north(10 * i));
+  const crossings = crossingsFromEdges(line, [
+    { use: 'pedestrian_crossing', begin: 5, end: 7 },
+    { use: 'pedestrian_crossing', begin: 20, end: 22 },
+  ]);
+
+  test('nearest crossing by either kerb', () => {
+    const near = nearestCrossing(north(45), crossings);
+    assert.ok(near && Math.round(near.distanceM) === 5 && Math.round(near.crossing.alongM) === 50);
+    const far = nearestCrossing(north(130), crossings);
+    assert.ok(far && far.distanceM > ARM_RADIUS_M);
+    assert.equal(nearestCrossing(north(0), []), null);
+  });
+
+  test('spoken crossing ahead', () => {
+    assert.equal(crossingAheadSpoken({ ...crossings[0], kind: 'traffic-signals' }), 'Crossing ahead, with traffic lights.');
+    assert.equal(crossingAheadSpoken(crossings[0]), 'Crossing ahead.');
   });
 });

@@ -337,3 +337,20 @@ test('crossing: the real pocket walk starts on its own when walking off, locked 
   assert.ok(start.t >= 7.9 && start.t <= 9, `started at ${start.t}`);
   assert.equal(ev.filter((e) => e.type === 'cue').length, 0);
 });
+
+test('crossing: not armed (no route crossing nearby) means a stop does not start one', () => {
+  const assist = new CrossingAssist();
+  assist.armed = false;
+  const samples = day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 6, kind: 'walk', heading: straight(0) },
+  ]);
+  assert.deepEqual(samples.flatMap((s) => assist.update(s.t, s.rate, s.heading)), []);
+  // Arriving at a crossing (armed) while standing: walking off now starts it.
+  const later = new CrossingAssist();
+  const ev = day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 6, kind: 'walk', heading: straight(0) },
+  ]).flatMap((s) => later.update(s.t, s.rate, s.heading));
+  assert.equal(ev.filter((e) => e.type === 'start').length, 1);
+});

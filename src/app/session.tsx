@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ActionButton, LogoMark } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
 import { useCrossingAssist } from '@/hooks/use-crossing-assist';
+import { getActiveRoute } from '@/lib/routing/active-route';
 
 type Phase = 'active' | 'paused' | 'completed';
 type DeviceCondition = 'ready' | 'degraded' | 'disconnected';
@@ -16,7 +17,7 @@ const DEVICE_CYCLE: DeviceCondition[] = ['ready', 'degraded', 'disconnected'];
 const CROSSING_MODES = new Set(['crosswalk', 'general']);
 const CROSSING_TEXT = {
   off: '',
-  walking: 'Crossing help: waiting for you to stop at a curb.',
+  walking: 'Crossing help: on, waiting for you to stop at a curb.',
   standing: 'Crossing help: at the curb. Walk when ready.',
   crossing: 'Crossing help: watching your direction.',
 } as const;
@@ -107,12 +108,21 @@ export default function SessionScreen() {
   const showDisconnectedPill = phase === 'active' && condition === 'disconnected';
   const pauseDisabled = condition === 'disconnected';
   // Veer detection runs on the phone's own sensors, so it keeps going without the camera.
-  const crossing = useCrossingAssist(phase === 'active' && CROSSING_MODES.has(modeKey));
+  // With a chosen route, it arms only near that route's crossings (GPS).
+  const [activeRoute] = useState(() => getActiveRoute(destination));
+  const crossing = useCrossingAssist(
+    phase === 'active' && CROSSING_MODES.has(modeKey),
+    activeRoute?.crossings ?? null,
+  );
+  const nextCrossing =
+    crossing.routeAware && crossing.nearestCrossingM !== null && crossing.state !== 'crossing'
+      ? ` Nearest crossing ${crossing.nearestCrossingM} m.`
+      : '';
   const crossingText =
     crossing.error ??
     (crossing.state === 'crossing' && crossing.lastCue
       ? `${CROSSING_TEXT.crossing} Last: veering ${crossing.lastCue.side}.`
-      : CROSSING_TEXT[crossing.state]);
+      : `${CROSSING_TEXT[crossing.state]}${crossing.state === 'off' ? '' : nextCrossing}`);
 
   useEffect(() => {
     if (phase === 'paused' || phase === 'completed') return undefined;
