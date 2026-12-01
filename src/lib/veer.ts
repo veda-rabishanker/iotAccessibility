@@ -223,3 +223,124 @@ export class VeerMonitor {
     return { t, side, offByDeg: Math.round(Math.abs(off) * 10) / 10, speech: `Veering ${side}.` };
   }
 }
+
+export type CrossingState = 'walking' | 'standing' | 'crossing';
+
+export type CrossingEvent =
+  | { type: 'start'; t: number; lock: number }
+  | { type: 'cue'; t: number; cue: VeerCue }
+  | { type: 'end'; t: number; reason: 'stopped' | 'turned' | 'timeout' };
+
+/**
+ * Starts and ends veer monitoring on its own, with no button: a walker stops at the curb,
+ * lines up, then steps off. Standing still for `standS` arms it; the direction is the
+ * average of the latest still second (so re-aligning at the curb counts); walking off
+ * starts the crossing with that direction locked.
+ *
+ * During a crossing, slow drifts cue "Veering left/right." A quick turn (more than
+ * `quickTurnDeg` within 1.5 s) is taken as deliberate and not cued; turning
+ * `turnEndDeg` or more, stopping for `stopEndS`, or `maxCrossS` passing ends it.
+ *
+ * Feed it every gyroscope sample: `rate` is the gyro magnitude (rad/s), `heading` the
+ * tracker's heading (degrees, positive = right). Arming near known crossings only (from
+ * the route) comes with routing; until then any stop arms it.
+ */
+export class CrossingAssist {
+  state: CrossingState = 'walking';
+  readonly monitor: VeerMonitor;
+  private activity = 0;
+  private lastT: number | null = null;
+  private stillSince: number | null = null;
+  private stillBuf: { t: number; h: number }[] = [];
+  private candidate: number | null = null;
+  private movingSince: number | null = null;
+  private crossStart = 0;
+  private offsets: { t: number; off: number }[] = [];
+  private readonly o: Required<CrossingAssistOptions>;
+
+  constructor(options: CrossingAssistOptions = {}) {
+    this.o = {
+      standS: options.standS ?? 1.5,
+      stillActivity: options.stillActivity ?? 0.25,
+      moveActivity: options.moveActivity ?? 0.6,
+      moveS: options.moveS ?? 0.4,
+      stopEndS: options.stopEndS ?? 1.0,
+      maxCrossS: options.maxCrossS ?? 30,
+      turnEndDeg: options.turnEndDeg ?? 45,
+      quickTurnDeg: options.quickTurnDeg ?? 22,
+      activityTauS: options.activityTauS ?? 0.3,
+    };
+    this.monitor = new VeerMonitor();
+  }
+
+  update(t: number, rate: number, heading: number): CrossingEvent[] {
+    const dt = this.lastT === null ? 0 : Math.max(0, Math.min(0.25, t - this.lastT));
+    this.lastT = t;
+    // Smoothed activity: a walking leg's gyro dips briefly mid-stride; standing stays low.
+    this.activity += dt === 0 ? rate : (dt / (this.o.activityTauS + dt)) * (rate - this.activity);
+    const still = this.activity < this.o.stillActivity;
+    const moving = this.activity > this.o.moveActivity;
+
+    if (still) {
+      if (this.stillSince === null) this.stillSince = t;
+      this.stillBuf.push({ t, h: heading });
+      while (this.stillBuf.length > 0 && this.stillBuf[0].t < t - 1) this.stillBuf.shift();
+      this.movingSince = null;
+    } else {
+      this.stillSince = null;
+      this.stillBuf = [];
+      if (moving && this.movingSince === null) this.movingSince = t;
+      if (!moving) this.movingSince = null;
+    }
+    const stillFor = this.stillSince === null ? 0 : t - this.stillSince;
+    const movingFor = this.movingSince === null ? 0 : t - this.movingSince;
+
+    if (this.state === 'crossing') return this.crossing(t, heading, stillFor);
+
+    if (stillFor >= this.o.standS) {
+      this.state = 'standing';
+      this.candidate = this.stillBuf.reduce((a, s) => a + s.h, 0) / this.stillBuf.length;
+    }
+    if (this.state === 'standing' && movingFor >= this.o.moveS && this.candidate !== null) {
+      this.state = 'crossing';
+      this.crossStart = t;
+      this.offsets = [];
+      this.monitor.lock(this.candidate);
+      return [{ type: 'start', t, lock: this.candidate }];
+    }
+    return [];
+  }
+
+  private crossing(t: number, heading: number, stillFor: number): CrossingEvent[] {
+    if (stillFor >= this.o.stopEndS) return this.end(t, 'stopped', 'standing');
+    if (t - this.crossStart > this.o.maxCrossS) return this.end(t, 'timeout', 'walking');
+    const cue = this.monitor.update(t, heading);
+    const off = this.monitor.offset() ?? 0;
+    this.offsets.push({ t, off });
+    while (this.offsets.length > 0 && this.offsets[0].t < t - 1.5) this.offsets.shift();
+    if (Math.abs(off) >= this.o.turnEndDeg) return this.end(t, 'turned', 'walking');
+    if (!cue) return [];
+    const change = Math.abs(off - this.offsets[0].off);
+    if (change > this.o.quickTurnDeg) return []; // turning on purpose, not drifting
+    return [{ type: 'cue', t, cue }];
+  }
+
+  private end(t: number, reason: 'stopped' | 'turned' | 'timeout', next: CrossingState): CrossingEvent[] {
+    this.state = next;
+    this.candidate = null;
+    if (next === 'standing') this.candidate = this.stillBuf.reduce((a, s) => a + s.h, 0) / Math.max(1, this.stillBuf.length);
+    return [{ type: 'end', t, reason }];
+  }
+}
+
+export type CrossingAssistOptions = {
+  standS?: number;
+  stillActivity?: number;
+  moveActivity?: number;
+  moveS?: number;
+  stopEndS?: number;
+  maxCrossS?: number;
+  turnEndDeg?: number;
+  quickTurnDeg?: number;
+  activityTauS?: number;
+};

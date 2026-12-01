@@ -32,7 +32,7 @@ export type VeerState = {
 
 /** Says and buzzes a cue. Left: one long buzz. Right: two short ones. Speech is silent on
  * an iPhone in silent mode, so the buzz carries the cue on its own. */
-async function deliver(cue: VeerCue): Promise<void> {
+export async function deliver(cue: VeerCue): Promise<void> {
   Speech.stop();
   Speech.speak(cue.speech, { rate: 1.05 });
   if (cue.side === 'left') {

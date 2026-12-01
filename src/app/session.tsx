@@ -5,12 +5,21 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ActionButton, LogoMark } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
+import { useCrossingAssist } from '@/hooks/use-crossing-assist';
 
 type Phase = 'active' | 'paused' | 'completed';
 type DeviceCondition = 'ready' | 'degraded' | 'disconnected';
 
 const INITIAL_ELAPSED = 12 * 60 + 8;
 const DEVICE_CYCLE: DeviceCondition[] = ['ready', 'degraded', 'disconnected'];
+/** Modes that watch for drifting off course while crossing (general means everything). */
+const CROSSING_MODES = new Set(['crosswalk', 'general']);
+const CROSSING_TEXT = {
+  off: '',
+  walking: 'Crossing help: waiting for you to stop at a curb.',
+  standing: 'Crossing help: at the curb. Walk when ready.',
+  crossing: 'Crossing help: watching your direction.',
+} as const;
 const MODE_TITLES: Record<string, string> = {
   general: 'General guidance',
   crosswalk: 'Crosswalk assistance',
@@ -97,6 +106,13 @@ export default function SessionScreen() {
   const isCompleted = phase === 'completed';
   const showDisconnectedPill = phase === 'active' && condition === 'disconnected';
   const pauseDisabled = condition === 'disconnected';
+  // Veer detection runs on the phone's own sensors, so it keeps going without the camera.
+  const crossing = useCrossingAssist(phase === 'active' && CROSSING_MODES.has(modeKey));
+  const crossingText =
+    crossing.error ??
+    (crossing.state === 'crossing' && crossing.lastCue
+      ? `${CROSSING_TEXT.crossing} Last: veering ${crossing.lastCue.side}.`
+      : CROSSING_TEXT[crossing.state]);
 
   useEffect(() => {
     if (phase === 'paused' || phase === 'completed') return undefined;
@@ -207,6 +223,12 @@ export default function SessionScreen() {
             {copy.message}
           </Text>
         </View>
+        {crossingText ? (
+          // Cues are spoken already; this line is for a sighted helper, so it is not a live region.
+          <Text allowFontScaling style={styles.crossing}>
+            {crossingText}
+          </Text>
+        ) : null}
 
         {isCompleted ? (
           <ActionButton
@@ -322,6 +344,7 @@ const styles = StyleSheet.create({
     lineHeight: 24,
     textAlign: 'center',
   },
+  crossing: { color: colors.textSecondary, fontSize: type.caption, lineHeight: 20, textAlign: 'center' },
   action: { minHeight: 66 },
   pauseGlyph: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   pauseBar: { width: 6, height: 20, borderRadius: 1, backgroundColor: colors.base },

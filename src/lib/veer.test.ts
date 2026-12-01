@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { HeadingTracker, SettleDetector, VeerMonitor, type Vec3 } from './veer.ts';
+import { CrossingAssist, HeadingTracker, SettleDetector, VeerMonitor, type CrossingEvent, type Vec3 } from './veer.ts';
 
 const RATE = 50; // Hz, the sensor rate the app asks for.
 
@@ -218,4 +218,122 @@ test('settle: never still within 8 s falls back to locking while walking', () =>
   let result = null;
   for (let t = 0; t <= 8.1 && !result; t += 0.1) result = settle.update(t, 2.0, 0);
   assert.deepEqual(result, { fallback: true });
+});
+
+// ---- Automatic crossing start/end -------------------------------------------------
+
+type Segment = { seconds: number; kind: 'walk' | 'stand'; heading: (t: number) => number };
+
+/** Gyro activity and heading at 50 Hz: walking has stride wobble and a busy gyro. */
+function day(segments: Segment[]): { t: number; rate: number; heading: number }[] {
+  const out: { t: number; rate: number; heading: number }[] = [];
+  let t0 = 0;
+  for (const seg of segments) {
+    for (let i = 0; i < seg.seconds * 50; i++) {
+      const local = i / 50;
+      const t = t0 + local;
+      const walking = seg.kind === 'walk';
+      const stride = walking ? 14 * Math.sin(2 * Math.PI * 0.9 * t) : 0.3 * Math.sin(t);
+      // Walking gyro magnitude swings 0.2-2.5 rad/s with the stride; standing ~0.05.
+      const rate = walking ? 1.3 + 1.1 * Math.sin(2 * Math.PI * 1.8 * t) : 0.05;
+      out.push({ t, rate, heading: seg.heading(local) + stride });
+    }
+    t0 += seg.seconds;
+  }
+  return out;
+}
+
+function events(samples: { t: number; rate: number; heading: number }[]): CrossingEvent[] {
+  const assist = new CrossingAssist();
+  return samples.flatMap((s) => assist.update(s.t, s.rate, s.heading));
+}
+
+const straight = (h: number) => () => h;
+
+test('crossing: stop at the curb, then walk off, starts a crossing locked on the curb direction', () => {
+  const ev = events(day([
+    { seconds: 6, kind: 'walk', heading: straight(0) },
+    { seconds: 4, kind: 'stand', heading: straight(30) }, // turned to face the crossing
+    { seconds: 12, kind: 'walk', heading: straight(30) },
+  ]));
+  const start = ev.find((e) => e.type === 'start');
+  assert.ok(start && start.type === 'start' && Math.abs(start.lock - 30) < 2, JSON.stringify(start));
+  assert.ok(start.t >= 10 && start.t <= 11, `started at ${start.t}`);
+  assert.equal(ev.filter((e) => e.type === 'cue').length, 0);
+});
+
+test('crossing: a slow drift right during the crossing cues right', () => {
+  const ev = events(day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 3, kind: 'walk', heading: straight(0) },
+    { seconds: 10, kind: 'walk', heading: (t) => 3 * t },
+  ]));
+  const cues = ev.filter((e) => e.type === 'cue');
+  assert.ok(cues.length > 0 && cues.every((c) => c.type === 'cue' && c.cue.side === 'right'));
+});
+
+test('crossing: re-aligning at the curb uses the latest direction', () => {
+  const ev = events(day([
+    { seconds: 2, kind: 'stand', heading: straight(0) },
+    { seconds: 0.4, kind: 'walk', heading: (t) => 40 * t }, // shuffle round
+    { seconds: 2.5, kind: 'stand', heading: straight(16) },
+    { seconds: 6, kind: 'walk', heading: straight(16) },
+  ]));
+  const start = ev.find((e) => e.type === 'start');
+  assert.ok(start && start.type === 'start' && Math.abs(start.lock - 16) < 2, JSON.stringify(start));
+  assert.equal(ev.filter((e) => e.type === 'cue').length, 0);
+});
+
+test('crossing: walking without stopping never starts one', () => {
+  const ev = events(day([{ seconds: 40, kind: 'walk', heading: (t) => (t < 20 ? 0 : 25) }]));
+  assert.deepEqual(ev, []);
+});
+
+test('crossing: a short pause (under 1.5 s) does not arm it', () => {
+  const ev = events(day([
+    { seconds: 5, kind: 'walk', heading: straight(0) },
+    { seconds: 1, kind: 'stand', heading: straight(0) },
+    { seconds: 8, kind: 'walk', heading: straight(0) },
+  ]));
+  assert.deepEqual(ev, []);
+});
+
+test('crossing: turning the corner onto the far sidewalk ends it without a cue', () => {
+  const ev = events(day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 8, kind: 'walk', heading: straight(0) },
+    { seconds: 1.5, kind: 'walk', heading: (t) => -60 * t }, // 90 degrees left, quickly
+    { seconds: 6, kind: 'walk', heading: straight(-90) },
+  ]));
+  assert.equal(ev.filter((e) => e.type === 'cue').length, 0);
+  const end = ev.find((e) => e.type === 'end');
+  assert.ok(end && end.type === 'end' && end.reason === 'turned', JSON.stringify(end));
+});
+
+test('crossing: stopping on the far side ends it', () => {
+  const ev = events(day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 10, kind: 'walk', heading: straight(0) },
+    { seconds: 3, kind: 'stand', heading: straight(0) },
+  ]));
+  const end = ev.find((e) => e.type === 'end');
+  assert.ok(end && end.type === 'end' && end.reason === 'stopped', JSON.stringify(end));
+});
+
+test('crossing: ends after 30 s of walking', () => {
+  const ev = events(day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 40, kind: 'walk', heading: straight(0) },
+  ]));
+  const end = ev.find((e) => e.type === 'end');
+  assert.ok(end && end.type === 'end' && end.reason === 'timeout', JSON.stringify(end));
+});
+
+test('crossing: the real pocket walk starts on its own when walking off, locked at -77.7, no cues', () => {
+  const assist = new CrossingAssist();
+  const ev = realPocketWalk().flatMap((s) => assist.update(s.t, s.rate, s.heading));
+  const start = ev.find((e) => e.type === 'start');
+  assert.ok(start && start.type === 'start' && Math.abs(start.lock + 77.7) < 1, JSON.stringify(start));
+  assert.ok(start.t >= 7.9 && start.t <= 9, `started at ${start.t}`);
+  assert.equal(ev.filter((e) => e.type === 'cue').length, 0);
 });
