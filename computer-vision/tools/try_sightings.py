@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "detector"))
 import yolo  # noqa: E402
 from sightings import CameraGeometry, Fix, SightingReporter  # noqa: E402
+from tilt import TiltEstimator, camera_height_from_body_height  # noqa: E402
 from vocab import WALK, WALK_PROMPTS, Vocabulary  # noqa: E402
 from yolo import letterbox, predictions_to_boxes  # noqa: E402 (after sys.path)
 
@@ -72,7 +73,11 @@ def main() -> None:
     parser.add_argument("--gps", type=Path, required=True)
     parser.add_argument("--pitch", type=float, default=None,
                         help="camera tilt down, degrees; default: per frame from frames.csv if present, else 10")
+    parser.add_argument("--auto-tilt", action="store_true",
+                        help="estimate the tilt from the walk itself (tilt.py), as the app will; ignores --pitch")
     parser.add_argument("--height", type=float, default=1.3, help="camera height, metres")
+    parser.add_argument("--body-height", type=float, default=None,
+                        help="walker's height in metres; sets the camera height to 72%% of it (overrides --height)")
     parser.add_argument("--weights", type=Path, default=WEIGHTS, help="exported YOLOE .onnx (with its .json)")
     parser.add_argument("--out", default="reports", help="output name for the .json and .jpg")
     args = parser.parse_args()
@@ -80,8 +85,10 @@ def main() -> None:
     meta = json.loads((args.clip / "meta.json").read_text())
     rows = list(csv.DictReader(open(args.clip / "frames.csv")))
     gps = gps_track(args.gps)
+    camera_height = camera_height_from_body_height(args.body_height) if args.body_height else args.height
     camera = CameraGeometry(width=meta["width"], height=meta["height"], fx=meta["fx"],
-                            camera_height_m=args.height, pitch_down_deg=args.pitch or 10.0)
+                            camera_height_m=camera_height, pitch_down_deg=args.pitch or 10.0)
+    tilt = TiltEstimator(fx=meta["fx"]) if args.auto_tilt else None
     vocab = vocab_for(args.weights)
     session = ort.InferenceSession(str(args.weights), providers=["CPUExecutionProvider"])
     name = session.get_inputs()[0].name
@@ -91,10 +98,14 @@ def main() -> None:
     heading, reports, crops, seen = None, [], [], {}
     for row in rows:
         t = float(row["t"])
-        pitch = args.pitch if args.pitch is not None else float(row.get("pitch_down_deg") or 10.0)
-        reporter.camera = CameraGeometry(width=meta["width"], height=meta["height"], fx=meta["fx"],
-                                         camera_height_m=args.height, pitch_down_deg=pitch)
         frame = cv2.imread(str(args.clip / "frames" / f"{int(row['index']):06d}.jpg"))
+        if tilt is not None:
+            # As in the app: the walk itself sets the tilt; 10 deg until there is enough walking.
+            estimate = tilt.update(frame)
+            pitch = estimate.pitch_down_deg if estimate else 10.0
+        else:
+            pitch = args.pitch if args.pitch is not None else float(row.get("pitch_down_deg") or 10.0)
+        reporter.camera = camera.with_pose(pitch_down_deg=pitch)
         seen[t] = frame
         for old in [k for k in seen if k < t - 10]:
             del seen[old]

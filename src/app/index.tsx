@@ -4,6 +4,14 @@ import { AccessibilityInfo, StyleSheet, Text, TextInput, View } from 'react-nati
 
 import { ActionButton, Body, Card, Heading, LogoMark, Screen } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
+import { getBodyHeightM } from '@/lib/profile';
+
+/** After sign-in: ask the walker's height once (it sets the collar camera height), then Home. */
+async function goOn() {
+  const height = await getBodyHeightM();
+  if (height === null) router.replace({ pathname: '/height', params: { next: '/home' } } as never);
+  else router.replace('/home' as never);
+}
 
 type UnlockState = 'ready' | 'scanning' | 'failed' | 'passcode';
 
@@ -82,7 +90,7 @@ export default function LoginScreen() {
         return;
       }
       AccessibilityInfo.announceForAccessibility('Signed in. Ready to walk.');
-      router.replace('/home' as never);
+      void goOn();
     }, 900);
   }
 
@@ -98,7 +106,7 @@ export default function LoginScreen() {
 
   function submitPasscode() {
     AccessibilityInfo.announceForAccessibility('Passcode accepted. Ready to walk.');
-    router.replace('/home' as never);
+    void goOn();
   }
 
   const faceCardLabel =

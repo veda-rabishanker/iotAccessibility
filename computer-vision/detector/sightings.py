@@ -81,6 +81,13 @@ class CameraGeometry:
         return CameraGeometry(width=width, height=height, fx=self.fx * width / self.width,
                               camera_height_m=self.camera_height_m, pitch_down_deg=self.pitch_down_deg)
 
+    def with_pose(self, camera_height_m: float | None = None, pitch_down_deg: float | None = None) -> "CameraGeometry":
+        """The same camera worn differently: height from the walker's height
+        (tilt.camera_height_from_body_height), tilt from tilt.TiltEstimator."""
+        return CameraGeometry(width=self.width, height=self.height, fx=self.fx,
+                              camera_height_m=self.camera_height_m if camera_height_m is None else camera_height_m,
+                              pitch_down_deg=self.pitch_down_deg if pitch_down_deg is None else pitch_down_deg)
+
 
 @dataclass(frozen=True)
 class Relative:
