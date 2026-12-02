@@ -102,6 +102,11 @@ static int g_quality = DEFAULT_QUALITY;
 static const int MAX_SAVED = 5;               // hotspots remembered from the setup page
 static const unsigned long RETRY_MS = 20000;  // while in fallback, look for a known hotspot this often
 static const unsigned long RESTART_DELAY_MS = 1500;
+// After "Save and connect", look for the hotspot this long before bringing Strider-CAM back.
+// The phone that saved it is usually that hotspot, and an iPhone cannot broadcast while it is
+// joined to Strider-CAM; it rejoins Strider-CAM within seconds if the camera's hotspot is up,
+// so the camera stays off the air meanwhile (first hardware test, 2026-12-02).
+static const unsigned long FRESH_SEARCH_MS = 120000;
 
 struct SavedNetwork {
   String ssid;
@@ -152,6 +157,23 @@ static void forget_network(const String &ssid) {
   }
   g_saved_count = kept;
   store_saved();
+}
+
+// Set when a hotspot was just saved, so the next boot keeps looking for it (FRESH_SEARCH_MS).
+static void set_fresh_flag() {
+  Preferences prefs;
+  prefs.begin("wifi", false);
+  prefs.putBool("fresh", true);
+  prefs.end();
+}
+
+static bool take_fresh_flag() {
+  Preferences prefs;
+  prefs.begin("wifi", false);
+  bool fresh = prefs.getBool("fresh", false);
+  if (fresh) prefs.remove("fresh");
+  prefs.end();
+  return fresh;
 }
 
 // Newest first; saving one that exists moves it to the front with the new password.
@@ -267,9 +289,22 @@ static bool start_wifi() {
   esp_wifi_set_ps(WIFI_PS_NONE);                      // No modem sleep: it delays every packet.
   esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);  // 20 MHz copes better with a busy 2.4 GHz band.
   WiFi.setTxPower(TX_POWER);
+  bool fresh = take_fresh_flag();
   if (join_known_network(true)) {
     use_station();
     return true;
+  }
+  if (fresh) {
+    Serial.printf("Hotspot just saved: looking for it for %lu s before Strider-CAM comes back\n",
+                  FRESH_SEARCH_MS / 1000);
+    unsigned long started = millis();
+    while (millis() - started < FRESH_SEARCH_MS) {
+      delay(2000);
+      if (join_known_network(false)) {
+        use_station();
+        return true;
+      }
+    }
   }
   return start_softap("No known hotspot; starting Strider-CAM hotspot with the setup page");
 }
@@ -293,7 +328,7 @@ static void retry_known_networks() {
   use_station();
   MDNS.end();
   start_mdns();
-  Serial.printf("Stream: http://%s:%u/stream\n", g_ip, (unsigned)STREAM_PORT);
+  Serial.printf("Mode: sta\nIP: %s\nStream: http://%s:%u/stream\n", g_ip, g_ip, (unsigned)STREAM_PORT);
 }
 
 static void start_mdns() {
@@ -613,15 +648,22 @@ static esp_err_t wifi_page_handler(httpd_req_t *req) {
   body += "<form method=post action='/wifi/save'><label for=ssid>Hotspot name</label>"
           "<input id=ssid name=ssid list=seen maxlength=32 required autocomplete=off autocapitalize=none>"
           "<datalist id=seen>";
-  for (int i = 0; i < seen; i++) {
-    if (WiFi.SSID(i).length()) body += "<option value=\"" + html_escape(WiFi.SSID(i)) + "\">";
+  // A building's access points share names; list each name once.
+  String names[20];
+  int unique = 0;
+  for (int i = 0; i < seen && unique < 20; i++) {
+    String name = WiFi.SSID(i);
+    bool dup = name.length() == 0;
+    for (int k = 0; k < unique && !dup; k++) dup = names[k] == name;
+    if (!dup) names[unique++] = name;
   }
+  for (int i = 0; i < unique; i++) body += "<option value=\"" + html_escape(names[i]) + "\">";
   body += "</datalist><label for=password>Hotspot password</label>"
           "<input id=password name=password type=password maxlength=63 autocomplete=off>"
           "<button type=submit>Save and connect</button></form>";
-  if (seen > 0) {
+  if (unique > 0) {
     body += "<p>In range now: ";
-    for (int i = 0; i < seen; i++) body += (i ? ", " : "") + html_escape(WiFi.SSID(i));
+    for (int i = 0; i < unique; i++) body += (i ? ", " : "") + html_escape(names[i]);
     body += ".</p>";
   }
   WiFi.scanDelete();
@@ -673,11 +715,17 @@ static esp_err_t wifi_save_handler(httpd_req_t *req) {
                           "(or empty for an open network).</p><p><a href='/wifi'>Back</a></p>");
   }
   remember_network(ssid, password);
+  set_fresh_flag();
   Serial.printf("Saved hotspot %s; restarting to join it\n", ssid.c_str());
   schedule_restart();
-  return send_page(req, "<h1>Saved</h1><p>The camera restarts now and joins <b>" + html_escape(ssid) +
-                            "</b> within about 20 seconds. Keep that hotspot on, with its settings screen open.</p>"
-                            "<p>If it is not in range, the Strider-CAM hotspot comes back so you can try again.</p>");
+  String name = html_escape(ssid);
+  return send_page(req, "<h1>Saved</h1><p>The camera restarts now and looks for <b>" + name +
+                            "</b> for 2 minutes.</p><h2>If " + name + " is this phone's hotspot</h2>"
+                            "<ol><li>Leave Strider-CAM: open Settings, Wi-Fi, and choose another network or turn "
+                            "Wi-Fi off. A phone cannot share its hotspot while it is on Strider-CAM.</li>"
+                            "<li>Open Settings, Personal Hotspot, and stay on that screen until the camera "
+                            "joins.</li></ol><p>If it does not join within 2 minutes, Strider-CAM comes back so "
+                            "you can check the name and password.</p>");
 }
 
 // POST /wifi/forget: drop a saved hotspot.
@@ -693,15 +741,17 @@ static esp_err_t wifi_forget_handler(httpd_req_t *req) {
   return httpd_resp_send(req, nullptr, 0);
 }
 
-// On the Strider-CAM hotspot every unknown page goes to the setup page, so a phone's
-// "sign in to network" check opens it by itself.
+// On the Strider-CAM hotspot every unknown page (DNS sends every name here) answers with a
+// small page that leads to the setup page, so a phone's "sign in to network" check opens it.
+// A plain 200 page, not a redirect: with a 302 the iPhone did not show its sign-in sheet in
+// the first hardware test (Safari still reached the page).
 static esp_err_t not_found_handler(httpd_req_t *req, httpd_err_code_t err) {
   if (g_mode[0] != 'a') {
     return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
   }
-  httpd_resp_set_status(req, "302 Found");
-  httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/wifi");
-  return httpd_resp_send(req, nullptr, 0);
+  return send_page(req, "<meta http-equiv=refresh content='0;url=http://192.168.4.1/wifi'>"
+                        "<h1>Strider camera</h1><p><a href='http://192.168.4.1/wifi'>Open camera Wi-Fi "
+                        "setup</a></p>");
 }
 
 static void add_route(httpd_handle_t server, const char *path, esp_err_t (*handler)(httpd_req_t *),

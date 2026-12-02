@@ -46,6 +46,8 @@ Test counts at this commit: Python 140 passing; JS 33 + 78 passing. `tsc` and `e
 
 ## 3. Please test: the camera Wi-Fi setup page (new firmware)
 
+> **Update 2026-12-02: tested on hardware by Arnav.** All 8 steps pass, with two findings: the iPhone's sign-in sheet didn't open by itself (Safari reached the page), and a hotspot saved **from the same phone** wasn't found until that phone left `Strider-CAM` (it can't broadcast while joined; it auto-rejoins). The fix is compiled, not flashed: keep searching 2 minutes after a save, clearer "Saved" page, 200 page instead of a redirect, de-duplicated network list. See `HANDOFF.md` section 4 item 7.
+
 **Why it exists:** right now every teammate has to edit `config.h` and reflash to use their own hotspot, and the camera only looks for the hotspot at boot (hence the RST). The setup page fixes both.
 
 **What it does** (`computer-vision/firmware/esp32_cam_stream/esp32_cam_stream.ino`, section "Wi-Fi"):
