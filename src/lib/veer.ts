@@ -376,7 +376,7 @@ export class DriftMonitor {
 export type CrossingState = 'walking' | 'standing' | 'crossing';
 
 export type CrossingEvent =
-  | { type: 'start'; t: number; lock: number }
+  | { type: 'start'; t: number; lock: number; chained: boolean }
   | { type: 'cue'; t: number; cue: VeerCue }
   | { type: 'end'; t: number; reason: 'stopped' | 'turned' | 'timeout' | 'crossed' };
 
@@ -411,6 +411,11 @@ export class CrossingAssist {
   private candidate: number | null = null;
   private movingSince: number | null = null;
   private crossStart = 0;
+  /** Set by the app when the next route crossing starts right after this one (a corner,
+   * a median): the walker often goes straight on without stopping, so no stop can arm it. */
+  chainNext = false;
+  private chainUntil = -Infinity;
+  private chainBuf: { t: number; h: number }[] = [];
   private offsets: { t: number; off: number }[] = [];
   private readonly o: Required<Omit<CrossingAssistOptions, 'drift'>>;
 
@@ -426,6 +431,9 @@ export class CrossingAssist {
       quickTurnDeg: options.quickTurnDeg ?? 22,
       activityTauS: options.activityTauS ?? 0.3,
       pastEndM: options.pastEndM ?? 2,
+      chainWithinS: options.chainWithinS ?? 20,
+      chainSteadyS: options.chainSteadyS ?? 2.2,
+      chainSteadyDeg: options.chainSteadyDeg ?? 6,
     };
     this.monitor = new DriftMonitor(options.drift);
   }
@@ -459,6 +467,31 @@ export class CrossingAssist {
 
     if (this.state === 'crossing') return this.crossing(t, heading, stillFor);
 
+    // Chained crossing: once walking steadily again (the corner turned, or straight on over
+    // a median), start the next crossing on that walking direction without a stop.
+    if (this.state === 'walking' && t <= this.chainUntil && this.armed) {
+      this.chainBuf.push({ t, h: heading });
+      while (this.chainBuf.length > 0 && this.chainBuf[0].t < t - this.o.chainSteadyS) this.chainBuf.shift();
+      const span = this.chainBuf.length > 0 ? t - this.chainBuf[0].t : 0;
+      if (moving && span >= this.o.chainSteadyS * 0.95) {
+        // Two halves of the window (one stride each) agree: the turn is over.
+        const mid = t - this.o.chainSteadyS / 2;
+        const mean = (xs: { h: number }[]) => xs.reduce((a, x) => a + x.h, 0) / Math.max(1, xs.length);
+        const first = mean(this.chainBuf.filter((x) => x.t < mid));
+        const second = mean(this.chainBuf.filter((x) => x.t >= mid));
+        if (Math.abs(first - second) <= this.o.chainSteadyDeg) {
+          const lock = mean(this.chainBuf);
+          this.chainUntil = -Infinity;
+          this.chainBuf = [];
+          this.state = 'crossing';
+          this.crossStart = t;
+          this.offsets = [];
+          this.monitor.start(t, lock);
+          return [{ type: 'start', t, lock, chained: true }];
+        }
+      }
+    }
+
     if (stillFor >= this.o.standS) {
       this.state = 'standing';
       this.candidate = this.stillBuf.reduce((a, s) => a + s.h, 0) / this.stillBuf.length;
@@ -468,7 +501,7 @@ export class CrossingAssist {
       this.crossStart = t;
       this.offsets = [];
       this.monitor.start(t, this.candidate);
-      return [{ type: 'start', t, lock: this.candidate }];
+      return [{ type: 'start', t, lock: this.candidate, chained: false }];
     }
     return [];
   }
@@ -493,6 +526,9 @@ export class CrossingAssist {
   private end(t: number, reason: 'stopped' | 'turned' | 'timeout' | 'crossed', next: CrossingState): CrossingEvent[] {
     this.state = next;
     this.candidate = null;
+    this.chainBuf = [];
+    this.chainUntil = this.chainNext && (reason === 'crossed' || reason === 'turned') ? t + this.o.chainWithinS : -Infinity;
+    this.chainNext = false; // one chained start per flag; the app sets it again from the route
     if (next === 'standing') this.candidate = this.stillBuf.reduce((a, s) => a + s.h, 0) / Math.max(1, this.stillBuf.length);
     return [{ type: 'end', t, reason }];
   }
@@ -510,5 +546,11 @@ export type CrossingAssistOptions = {
   activityTauS?: number;
   /** End the crossing this far past its far kerb (m), when its length is known. */
   pastEndM?: number;
+  /** A chained crossing must start within this long after the last one ended (s)... */
+  chainWithinS?: number;
+  /** ...once the heading over this window (about two strides) is steady... */
+  chainSteadyS?: number;
+  /** ...to within this many degrees between its two halves. */
+  chainSteadyDeg?: number;
   drift?: DriftOptions;
 };

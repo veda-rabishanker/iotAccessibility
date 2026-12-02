@@ -6,8 +6,8 @@
 // server or a paid plan. They receive the start and end of a walk, nothing else.
 
 import type { LatLng } from '../obstacle-map/types';
-import { crossingKind, decodePolyline } from './plan';
-import type { CrossingNode, RawRoute, RouteEdge, RoutingDeps } from './types';
+import { crossingKind, decodePolyline, distanceM } from './plan';
+import type { CrossingNode, RawRoute, RouteEdge, RouteManeuver, RoutingDeps } from './types';
 
 const VALHALLA_URL = 'https://valhalla1.openstreetmap.de/route';
 const VALHALLA_ATTRIBUTES_URL = 'https://valhalla1.openstreetmap.de/trace_attributes';
@@ -36,7 +36,13 @@ async function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>, ms = TIM
   }
 }
 
-type ValhallaTrip = { summary: { length: number; time: number }; legs: { shape: string }[] };
+type ValhallaManeuver = {
+  type: number;
+  instruction: string;
+  verbal_pre_transition_instruction?: string;
+  begin_shape_index: number;
+};
+type ValhallaTrip = { summary: { length: number; time: number }; legs: { shape: string; maneuvers?: ValhallaManeuver[] }[] };
 
 export function valhallaRequest(from: LatLng, to: LatLng, options: { alternates: number; avoid: LatLng[][] }) {
   return {
@@ -46,7 +52,7 @@ export function valhallaRequest(from: LatLng, to: LatLng, options: { alternates:
     ],
     costing: 'pedestrian',
     units: 'kilometers',
-    directions_type: 'none',
+    directions_type: 'instructions',
     ...(options.alternates > 0 ? { alternates: options.alternates } : {}),
     ...(options.avoid.length > 0 ? { exclude_polygons: options.avoid.map((ring) => ring.map((p) => [p.lng, p.lat])) } : {}),
   };
@@ -54,11 +60,36 @@ export function valhallaRequest(from: LatLng, to: LatLng, options: { alternates:
 
 export function parseValhalla(body: { trip?: ValhallaTrip; alternates?: { trip: ValhallaTrip }[] }): RawRoute[] {
   const trips = [body.trip, ...(body.alternates ?? []).map((a) => a.trip)].filter((t): t is ValhallaTrip => !!t);
-  return trips.map((trip) => ({
-    points: trip.legs.flatMap((leg) => decodePolyline(leg.shape, 6)),
-    distanceM: Math.round(trip.summary.length * 1000),
-    durationS: Math.round(trip.summary.time),
-  }));
+  return trips.map((trip) => {
+    const points: LatLng[] = [];
+    const maneuvers: RouteManeuver[] = [];
+    for (const leg of trip.legs) {
+      const offset = points.length; // shape indices count from each leg's own first point
+      points.push(...decodePolyline(leg.shape, 6));
+      for (const m of leg.maneuvers ?? []) {
+        maneuvers.push({
+          alongM: offset + m.begin_shape_index, // index for now; metres below
+          type: m.type,
+          instruction: m.instruction,
+          speech: m.verbal_pre_transition_instruction || m.instruction,
+        });
+      }
+    }
+    const along = cumulativeM(points);
+    return {
+      points,
+      distanceM: Math.round(trip.summary.length * 1000),
+      durationS: Math.round(trip.summary.time),
+      maneuvers: maneuvers.map((m) => ({ ...m, alongM: Math.round(along[Math.min(m.alongM, along.length - 1)] ?? 0) })),
+    };
+  });
+}
+
+/** Metres along `points` at each point. */
+function cumulativeM(points: readonly LatLng[]): number[] {
+  const out = [0];
+  for (let i = 1; i < points.length; i++) out.push(out[i - 1] + distanceM(points[i - 1], points[i]));
+  return out;
 }
 
 export async function fetchValhallaRoutes(

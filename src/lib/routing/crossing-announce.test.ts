@@ -66,3 +66,15 @@ test('after crossing, the next crossing is the one tracked', () => {
   const said = a.update(at(160), 5, false);
   assert.equal(said[0]?.speech, 'Crossing ahead, marked crosswalk.');
 });
+
+test('back-to-back crossings: stopping at the second kerb right after the first still announces it', () => {
+  // First crossing 100-115 m, second starts 5 m later at 120 m (a corner or a median).
+  const second: RouteCrossing = { ...CROSSING, start: at(120), end: at(135), alongM: 120, lengthM: 15, kind: 'marked' };
+  const a = new CrossingAnnouncer(ROUTE, [CROSSING, second]);
+  assert.equal(a.update(at(98), 8, true)[0]?.kind, 'at'); // at the first kerb
+  a.update(at(108), 8, false); // crossing it
+  const said = a.update(at(118), 8, true); // stopped at the second kerb
+  assert.equal(said.length, 1, JSON.stringify(said));
+  assert.equal(said[0].speech, 'At the crossing, marked crosswalk.');
+  assert.equal(said[0].crossing.alongM, 120);
+});

@@ -441,3 +441,44 @@ test('crossing: ends on its own once past the far kerb when the length is known'
   // 14 m at 1 m/s after stepping off at ~4.4 s.
   assert.ok(end && end.type === 'end' && end.reason === 'crossed' && end.t > 17 && end.t < 20, JSON.stringify(end));
 });
+
+// ---- Back-to-back crossings ------------------------------------------------------
+
+test('chained: cross, turn the corner without stopping, and the next crossing starts on the new direction', () => {
+  const assist = new CrossingAssist();
+  assist.crossingLengthM = 10;
+  assist.chainNext = true;
+  const ev = day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 13, kind: 'walk', heading: straight(0) }, // crosses, ends at 12 m
+    { seconds: 1.5, kind: 'walk', heading: (t) => 60 * t }, // turns the corner right
+    { seconds: 15, kind: 'walk', heading: straight(90) }, // straight onto the next crossing
+  ]).flatMap((s) => assist.update(s.t, s.rate, s.heading));
+  const starts = ev.filter((e) => e.type === 'start');
+  assert.equal(starts.length, 2, JSON.stringify(ev));
+  const second = starts[1];
+  assert.ok(second.type === 'start' && Math.abs(second.lock - 90) < 4, JSON.stringify(second));
+  assert.ok(second.t > 17 && second.t < 21.5, `second start at ${second.t}`);
+  assert.equal(ev.filter((e) => e.type === 'cue').length, 0);
+});
+
+test('chained: straight over a median (no turn) starts the second crossing too', () => {
+  const assist = new CrossingAssist();
+  assist.crossingLengthM = 8;
+  assist.chainNext = true;
+  const ev = day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 25, kind: 'walk', heading: straight(0) },
+  ]).flatMap((s) => assist.update(s.t, s.rate, s.heading));
+  assert.equal(ev.filter((e) => e.type === 'start').length, 2, JSON.stringify(ev));
+});
+
+test('not chained: after a crossing, walking on along the sidewalk starts nothing', () => {
+  const assist = new CrossingAssist();
+  assist.crossingLengthM = 10;
+  const ev = day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 30, kind: 'walk', heading: straight(0) },
+  ]).flatMap((s) => assist.update(s.t, s.rate, s.heading));
+  assert.equal(ev.filter((e) => e.type === 'start').length, 1);
+});

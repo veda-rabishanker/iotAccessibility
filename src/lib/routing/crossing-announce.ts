@@ -67,6 +67,9 @@ export class CrossingAnnouncer {
     for (const c of this.crossings) {
       const aheadM = c.alongM - progress;
       if (aheadM < -(c.lengthM + atM)) continue; // crossed it already
+      // Stood at this one and have stepped onto it: it's behind us, even if GPS still puts
+      // us near its kerb. Back-to-back crossings (a median, a corner) need the next one.
+      if (this.has(c, 'at') && aheadM < 0) continue;
       if (this.next === null) this.next = { crossing: c, aheadM };
       if (standing && Math.abs(aheadM) <= atM && !this.has(c, 'at')) {
         this.mark(c, 'at');

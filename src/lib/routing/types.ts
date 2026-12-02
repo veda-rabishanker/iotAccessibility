@@ -3,11 +3,25 @@
 
 import type { LatLng, RouteObstacle } from '../obstacle-map/types';
 
+/** One turn-by-turn step from the router, placed along the route. */
+export type RouteManeuver = {
+  /** Metres along the route where it happens. */
+  alongM: number;
+  /** Valhalla maneuver type (1-3 start, 4-6 arrive; the rest are turns and the like). */
+  type: number;
+  /** Short text, e.g. "Turn left onto Oak Street." */
+  instruction: string;
+  /** What to say as the walker reaches it; may add "Then turn right." when the next follows close. */
+  speech: string;
+};
+
 /** A route as the routing service returns it, before obstacles or crossings. */
 export type RawRoute = {
   points: LatLng[];
   distanceM: number;
   durationS: number;
+  /** Turn-by-turn steps, when the router gave them (routes planned before 2026-12-01 have none). */
+  maneuvers?: RouteManeuver[];
 };
 
 /** How a crossing is controlled, from OpenStreetMap's crossing tags. */
