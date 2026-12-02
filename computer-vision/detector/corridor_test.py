@@ -18,16 +18,35 @@ def test_open_walkway_has_no_finding():
 
 
 def test_close_thing_at_head_height_in_corridor():
-    depth = _ground_ramp()
-    depth[5:45, 55:105] = 0.95
+    # Something hanging nearer than the floor ahead (closeness 1.0 vs the floor's ~0.56).
+    depth = _ground_ramp() * 0.6
+    depth[5:45, 55:105] = 1.0
     finding = analyse(depth, [], W, H)
     assert finding is not None
     assert finding.kind == "head"
 
 
-def test_head_height_thing_inside_a_detector_box_is_explained():
+def test_wall_as_near_as_the_floor_is_not_head_height():
+    """Indoors: a wall or door about as far as the floor ahead is normal, not a hazard."""
     depth = _ground_ramp()
     depth[5:45, 55:105] = 0.95
+    assert analyse(depth, [], W, H) is None
+
+
+def test_camera_lying_on_a_desk_is_not_head_height():
+    """Desk surface fills the bottom (very near); a monitor and wall fill the rest. The desk's
+    edge can read as a drop (it is one, to the camera); the pipeline says that once while the
+    camera stays still (policy `still`), but it must not be "head height"."""
+    depth = np.full((H, W), 0.55)
+    depth[90:, :] = 1.0
+    depth[10:60, 40:120] = 0.8
+    finding = analyse(depth, [], W, H)
+    assert finding is None or finding.kind != "head"
+
+
+def test_head_height_thing_inside_a_detector_box_is_explained():
+    depth = _ground_ramp() * 0.6
+    depth[5:45, 55:105] = 1.0
     box = Box("person", 2, 0.9, 50, 0, 110, 50)
     assert analyse(depth, [box], W, H) is None
 
@@ -61,17 +80,19 @@ def test_flat_map_is_quiet():
 
 
 def test_boxes_are_scaled_from_frame_pixels_to_map():
-    depth = _ground_ramp()
-    depth[5:45, 55:105] = 0.95
+    depth = _ground_ramp() * 0.6
+    depth[5:45, 55:105] = 1.0
     # Same box as above, expressed in a 640x480 frame.
     box = Box("person", 2, 0.9, 200, 0, 440, 200)
     assert analyse(depth, [box], 640, 480) is None
 
 
-def test_confirm_needs_two_passes_of_the_same_kind():
+def test_confirm_needs_three_passes_of_the_same_kind():
     head = DepthFinding("head", 0.5)
     drop = DepthFinding("drop", 0.5)
     out, state = confirm(head, ConfirmState())
+    assert out is None
+    out, state = confirm(head, state)
     assert out is None
     out, state = confirm(head, state)
     assert out == head

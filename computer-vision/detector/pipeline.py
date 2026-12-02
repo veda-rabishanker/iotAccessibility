@@ -41,6 +41,10 @@ WEIGHTS = _DETECTOR_DIR / "weights"
 INFER_PERIOD = 0.125
 DEPTH_PERIOD = 0.25
 DEPTH_STALE_SECONDS = 0.8
+# "The camera hasn't moved": mean absolute difference of 40x30 grey thumbnails (0-255) below
+# this since the last depth cue. JPEG noise on a still ESP32 view is ~1; a step is >>10.
+STILL_SIZE = (40, 30)
+STILL_DIFF = 6.0
 STALL_FAILED_READS = 8
 MODES = ("general", "crosswalk", "depth")
 OVERLAYS = ("boxes", "depth")
@@ -152,6 +156,7 @@ class Pipeline:
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._policy_state = PolicyState()
+        self._still_ref: np.ndarray | None = None
         self._tracker = Tracker()
         self._boxes: list[Box] = []
         self._detector = DEFAULT_DETECTOR if DETECTORS[DEFAULT_DETECTOR].usable() else "yolo26n"
@@ -196,6 +201,7 @@ class Pipeline:
             self._detector = name
             self._tracker.reset()
             self._policy_state = PolicyState()
+            self._still_ref = None
         return True
 
     def detectors(self) -> list[dict]:
@@ -263,6 +269,7 @@ class Pipeline:
             gen = self._capture_gen
             self._tracker.reset()
             self._policy_state = PolicyState()
+            self._still_ref = None
             self._depth_finding = None
             self._depth_map = None
         self._capture_thread = threading.Thread(
@@ -409,6 +416,7 @@ class Pipeline:
         if not frame_is_usable(gray):
             self._publish(quiet("unsteady"), 0, frame, [])
             return
+        thumb = _thumbnail(gray)
         if not spec.usable():
             self._publish(quiet("model-missing"), 0, frame, [])
             return
@@ -426,9 +434,12 @@ class Pipeline:
         with self._lock:
             tracks = self._tracker.update(boxes, now)
             depth = self._depth_finding if now - self._depth_time <= DEPTH_STALE_SECONDS else None
+            still = self._still_ref is not None and _view_diff(thumb, self._still_ref) < STILL_DIFF
             cue, self._policy_state = decide(
-                tracks, depth, frame.shape[1], frame.shape[0], now, self._policy_state
+                tracks, depth, frame.shape[1], frame.shape[0], now, self._policy_state, still=still
             )
+            if cue.kind == "obstacle" and cue.source == "depth":
+                self._still_ref = thumb
             self._boxes = boxes
         self._publish(cue, inference_ms, frame, boxes)
 
@@ -464,6 +475,14 @@ class Pipeline:
                 self._last_spoken = cue
         if cue.kind == "obstacle":
             self._log.cue(cue, detector, source)
+
+
+def _thumbnail(gray: np.ndarray) -> np.ndarray:
+    return cv2.resize(gray, STILL_SIZE, interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def _view_diff(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.mean(np.abs(a - b)))
 
 
 def _annotate(

@@ -54,11 +54,11 @@ def track(box: Box, hits: int = 3, approaching: bool = False, contact: float | N
     return TrackView(track_id=id(box), box=box, hits=hits, approaching=approaching, seconds_to_contact=contact)
 
 
-def call(boxes, now: float, state: PolicyState | None = None, hits: int = 3, depth=None):
+def call(boxes, now: float, state: PolicyState | None = None, hits: int = 3, depth=None, still=False):
     if state is None:
         state = PolicyState()
     tracks = [b if isinstance(b, TrackView) else track(b, hits) for b in boxes]
-    return decide(tracks, depth, WIDTH, HEIGHT, now, state)
+    return decide(tracks, depth, WIDTH, HEIGHT, now, state, still=still)
 
 
 def after_confirm(boxes, now: float = 0.0):
@@ -201,6 +201,44 @@ def test_drop_is_cued():
     cue, _ = call([], 0.0, depth=DepthFinding("drop", 0.4))
     assert cue.speech == "Drop ahead. Stop."
     assert cue.distance == "near"
+
+
+def test_very_near_named_obstacle_beats_near_head_height():
+    """A chair right in front must not be hidden by something farther at head height."""
+    very_near_chair = _box("chair", 2, 250, 200, 390, 470)
+    cue, _ = call([very_near_chair], 0.0, depth=DepthFinding("head", 0.4))
+    assert cue.class_name == "chair"
+    assert cue.distance == "very near"
+
+
+def test_very_near_unnamed_path_beats_near_head_height():
+    cue, _ = call([], 0.0, depth=DepthFinding("path", 0.8))
+    assert cue.speech == "Obstacle ahead."
+    cue, _ = call([], 0.0, depth=DepthFinding("head", 0.4))
+    assert cue.speech == "Obstacle at head height."
+
+
+def test_drop_beats_a_very_near_named_obstacle():
+    very_near_chair = _box("chair", 2, 250, 200, 390, 470)
+    cue, _ = call([very_near_chair], 0.0, depth=DepthFinding("drop", 0.4))
+    assert cue.reason == "drop"
+
+
+def test_still_camera_hears_a_depth_cue_once():
+    _, state = call([], 0.0, depth=DepthFinding("head", 0.7), still=True)
+    cue, state = call([], 5.0, state, depth=DepthFinding("head", 0.7), still=True)
+    assert cue.kind == "quiet"
+    cue, state = call([], 60.0, state, depth=DepthFinding("head", 0.7), still=True)
+    assert cue.kind == "quiet"
+    # The camera moves: the same warning may be said again after the hold.
+    cue, _ = call([], 61.0, state, depth=DepthFinding("head", 0.7), still=False)
+    assert cue.speech == "Obstacle at head height."
+
+
+def test_still_camera_still_hears_a_new_kind_of_depth_cue():
+    _, state = call([], 0.0, depth=DepthFinding("head", 0.7), still=True)
+    cue, _ = call([], 5.0, state, depth=DepthFinding("drop", 0.7), still=True)
+    assert cue.reason == "drop"
 
 
 def test_unnamed_path_obstacle_loses_to_named_one():

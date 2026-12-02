@@ -9,8 +9,13 @@ Findings, at most one per frame:
 - ``drop``: the ground ahead suddenly falls away (step down, curb, hole).
 - ``path``: something close in the middle of the corridor that no detector box explains.
 
-All thresholds are starting guesses for a chest camera and need tuning on
-real collar footage. Pure NumPy; no model, no OpenCV.
+Depth Anything's values are only relative, so "near" means "nearer than the floor at the
+bottom of the frame" (about 2 m ahead for a chest camera tilted ~10 degrees down). The first
+indoor collar test (2026-12-02) showed why the head check must ask for clearly nearer than
+that floor, not merely as near: indoors every wall and door is within 2-3 m, so the old
+0.8x rule said "Obstacle at head height" 37 times in 4 minutes, including with the camera
+lying still on a desk. Thresholds are still starting guesses, to tune on recorded walks.
+Pure NumPy; no model, no OpenCV.
 """
 
 from __future__ import annotations
@@ -29,14 +34,18 @@ DROP_Y = (0.50, 1.0)
 DROP_BANDS = 8
 DROP_STRIPS = 5
 
-HEAD_RATIO = 0.8
-PATH_RATIO = 0.9
-DROP_RATIO = 0.5
-DROP_STRIP_SHARE = 0.6
+# Closeness relative to the floor just ahead (~2 m). Closeness is roughly 1/distance, so
+# 1.3x the floor's is nearer than ~1.5 m; 1.0x is at least as near as the floor itself.
+HEAD_RATIO = 1.3
+PATH_RATIO = 1.0
+# A drop: the next band of ground is under 40% as close, across 4 of 5 strips.
+DROP_RATIO = 0.6
+DROP_STRIP_SHARE = 0.8
 MIN_REGION_SHARE = 0.25
 GROUND_MIN = 0.15
 GROUND_COVERED_MAX = 0.5
-CONFIRM_PASSES = 2
+# About 0.75 s at the 4 Hz depth rate; two passes let single-frame noise through indoors.
+CONFIRM_PASSES = 3
 
 
 @dataclass(frozen=True)

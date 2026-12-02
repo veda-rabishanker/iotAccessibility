@@ -8,7 +8,7 @@ from mapping import FIX_STALE_S, FixTracker, MappingBridge, PhoneFix, mapping_de
 from policy import Box
 from sightings import map_confidence
 from supabase_client import RejectedSighting
-from vocab import MAP, read_prompts, vocab_from_prompts, walk_prompts
+from vocab import MAP, MAP_PROMPTS, STREET_PROMPTS, read_prompts, vocab_from_prompts, walk_prompts
 
 M_PER_DEG = 111_320.0
 
@@ -97,9 +97,12 @@ def test_extra_wordings_mean_pole():
     assert vocab.lookup(0).mover
 
 
-def test_map_vocabulary_extends_walk_in_order():
-    assert MAP.size == len(walk_prompts()) + 6
-    assert MAP.lookup(len(walk_prompts())).class_name == "pole"
+def test_map_vocabulary_is_street_prompts_then_pole_wordings():
+    assert MAP.size == len(STREET_PROMPTS) + 6
+    assert MAP.lookup(len(STREET_PROMPTS)).class_name == "pole"
+    # The live model's indoor words stay out of the map model.
+    assert [p for p, _ in MAP_PROMPTS[: len(STREET_PROMPTS)]] == walk_prompts()[: len(STREET_PROMPTS)]
+    assert "chair" in walk_prompts() and "chair" not in [p for p, _ in MAP_PROMPTS]
 
 
 def test_read_prompts_handles_bad_files(tmp_path):

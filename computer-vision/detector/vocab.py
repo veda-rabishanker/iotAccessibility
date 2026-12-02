@@ -2,9 +2,10 @@
 
 Three vocabularies exist. ``COCO`` is used by the stock YOLO26n / YOLO11n
 weights. ``WALK`` is the list of text prompts baked into the exported YOLOE-26n
-model for live warnings; its order is the model's class order, so the export
-script imports this list and the runtime checks the exported prompt file
-against it. ``MAP`` is ``WALK`` plus extra pole wordings, baked into the larger
+model for live warnings (street prompts, then a few indoor ones); its order is the
+model's class order, so the export script imports this list and the runtime checks
+the exported prompt file against it. ``MAP`` is the street prompts plus extra pole
+wordings, baked into the larger
 YOLOE-26m model used only for the community map (slower, finds far more poles).
 """
 
@@ -46,6 +47,10 @@ _BENCH = ClassInfo("bench", 2, "Bench", False)
 _BRANCH = ClassInfo("branch", 2, "Branch", False)
 _CAR_DOOR = ClassInfo("car_door", 3, "Car door", False)
 _BAG = ClassInfo("bag", 1, "Bag", False)
+_CHAIR = ClassInfo("chair", 2, "Chair", False)
+_TABLE = ClassInfo("table", 2, "Table", False)
+_DOOR = ClassInfo("door", 1, "Door", False)
+_STAIRS = ClassInfo("stairs", 3, "Stairs", False)
 
 COCO = Vocabulary(
     name="coco",
@@ -66,8 +71,8 @@ COCO = Vocabulary(
     size=80,
 )
 
-# (prompt, meaning). Order is the exported YOLOE class order.
-WALK_PROMPTS: list[tuple[str, ClassInfo]] = [
+# Street prompts, shared by the live model (WALK) and the mapping model (MAP).
+STREET_PROMPTS: list[tuple[str, ClassInfo]] = [
     ("car", _VEHICLE),
     ("bus", _VEHICLE),
     ("truck", _VEHICLE),
@@ -87,6 +92,19 @@ WALK_PROMPTS: list[tuple[str, ClassInfo]] = [
     ("tree branch", _BRANCH),
     ("open car door", _CAR_DOOR),
 ]
+
+# Indoor/building prompts for the live model only. Without them a chair or table was
+# invisible to the detector and left to depth alone (first indoor test, 2026-12-02). Not in
+# MAP: the map never records them, and changing MAP would mean re-exporting YOLOE-26m.
+INDOOR_PROMPTS: list[tuple[str, ClassInfo]] = [
+    ("chair", _CHAIR),
+    ("table", _TABLE),
+    ("door", _DOOR),
+    ("stairs", _STAIRS),
+]
+
+# (prompt, meaning). Order is the exported YOLOE class order.
+WALK_PROMPTS: list[tuple[str, ClassInfo]] = [*STREET_PROMPTS, *INDOOR_PROMPTS]
 
 WALK = Vocabulary(
     name="walk",
@@ -113,7 +131,7 @@ MAP_EXTRA_POLE_PROMPTS: list[str] = [
 ]
 
 MAP_PROMPTS: list[tuple[str, ClassInfo]] = [
-    *WALK_PROMPTS,
+    *STREET_PROMPTS,
     *((prompt, _POLE) for prompt in MAP_EXTRA_POLE_PROMPTS),
 ]
 

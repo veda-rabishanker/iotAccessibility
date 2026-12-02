@@ -1,16 +1,21 @@
 """Turn tracked detections and a depth finding into one walking cue.
 
-Priority, highest first (only the winner is cued):
-1. approaching mover  2. head-height (depth)  3. drop (depth)
-4. named obstacle in the path  5. unnamed obstacle in the path (depth)
+Choosing, most urgent first (only the winner is cued):
+1. approaching mover  2. drop (depth)
+3. the NEAREST of: head height (depth), a named obstacle in the path, or (only with no named
+   one) an unnamed obstacle in the path (depth). "Very near" beats "near"; on a tie, head
+   height > named > unnamed. (Head height used to win outright, so a wall flagged at head
+   height hid a chair right in front of the walker.)
 
-The same cue is held for ``HOLD_SECONDS``. During a hold only a strictly
-higher-priority cue may interrupt. The policy never says the path is clear.
+The same cue is held for ``HOLD_SECONDS``. During a hold only a strictly more urgent cue
+may interrupt. While the camera is still (``still``: the picture has not changed since the
+last depth cue) the same depth cue is not repeated, so a camera resting on a desk or a
+walker standing at a wall hears it once. The policy never says the path is clear.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -30,12 +35,15 @@ VERY_NEAR_DEPTH_STRENGTH = 0.6
 
 PRIORITY = {
     "approaching": 50,
+    "drop": 45,
     "head": 40,
-    "drop": 30,
     "pass": 20,
     "blocked": 20,
     "path": 10,
 }
+# Always above anything chosen by nearness.
+ALWAYS_FIRST = ("approaching", "drop")
+VERY_NEAR_BONUS = 100
 
 
 @dataclass(frozen=True)
@@ -68,6 +76,8 @@ class PolicyState:
     key: tuple[str, str | None, str | None] | None = None
     priority: int = 0
     hold_until: float = 0.0
+    # The depth cue last spoken while the camera has stayed still since (see ``still``).
+    spoken_still: tuple[str, str | None, str | None] | None = None
 
 
 def quiet(reason: str, side: str | None = None, class_name: str | None = None) -> Cue:
@@ -81,18 +91,35 @@ def decide(
     height: int,
     now: float,
     state: PolicyState,
+    still: bool = False,
 ) -> tuple[Cue, PolicyState]:
+    """``still``: the camera's view has not changed since the last depth cue was spoken."""
+    if not still and state.spoken_still is not None:
+        state = replace(state, spoken_still=None)
     candidate = _choose(tracks, depth, width, height)
     if candidate is None:
         pending = any(not t.confirmed and _is_near(t.box, height) for t in tracks)
         return quiet("pending" if pending else "clear"), state
 
-    priority = PRIORITY[candidate.reason]
+    priority = urgency(candidate)
     key = (candidate.reason, candidate.class_name, candidate.side)
+    if candidate.source == "depth" and still and key == state.spoken_still:
+        return quiet("holding", candidate.side, candidate.class_name), state
     holding = now < state.hold_until
     if holding and (key == state.key or priority <= state.priority):
         return quiet("holding", candidate.side, candidate.class_name), state
-    return candidate, PolicyState(key=key, priority=priority, hold_until=now + HOLD_SECONDS)
+    spoken_still = key if candidate.source == "depth" else state.spoken_still
+    return candidate, PolicyState(
+        key=key, priority=priority, hold_until=now + HOLD_SECONDS, spoken_still=spoken_still
+    )
+
+
+def urgency(cue: Cue) -> int:
+    """How urgent a cue is: approaching/drop first, then nearness, then kind."""
+    base = PRIORITY[cue.reason]
+    if cue.reason in ALWAYS_FIRST:
+        return 10 * VERY_NEAR_BONUS + base
+    return (VERY_NEAR_BONUS if cue.distance == "very near" else 0) + base
 
 
 def _choose(
@@ -124,15 +151,18 @@ def _choose(
             source="detector",
         )
 
-    if depth is not None and depth.kind in ("head", "drop"):
+    if depth is not None and depth.kind == "drop":
         return _depth_cue(depth)
 
+    options: list[Cue] = []
+    if depth is not None and depth.kind == "head":
+        options.append(_depth_cue(depth))
     boxes = [t.box for t in confirmed]
     subject = _select_subject(boxes, width, height)
     if subject is not None:
         side = _box_side(subject, width)
         speech, reason = _line_for(subject, side, _occupied_sides(boxes, width, height))
-        return Cue(
+        options.append(Cue(
             kind="obstacle",
             speech=speech,
             reason=reason,
@@ -141,11 +171,13 @@ def _choose(
             confidence=subject.confidence,
             distance=_box_distance(subject, height),
             source="detector",
-        )
-
-    if depth is not None and depth.kind == "path":
-        return _depth_cue(depth)
-    return None
+        ))
+    elif depth is not None and depth.kind == "path":
+        options.append(_depth_cue(depth))
+    if not options:
+        return None
+    # max() keeps the first of equals, and options are in tie-break order.
+    return max(options, key=urgency)
 
 
 _DEPTH_SPEECH = {
