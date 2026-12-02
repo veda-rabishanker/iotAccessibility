@@ -1,6 +1,6 @@
 # Strider handoff (as of 2026-12-01, `main` at the commit that added this file)
 
-**Latest: [`HANDOFF-2026-12-01-walk-test.md`](HANDOFF-2026-12-01-walk-test.md)** covers the first real walk with the collar camera (map found 0 obstacles, crossing timing feedback) and the untested Wi-Fi setup-page firmware. Read it after this file.
+**Latest: [`HANDOFF-2026-12-01-research-and-fixes.md`](HANDOFF-2026-12-01-research-and-fixes.md)**: research on both features, the CPU fix behind the 0-obstacle walk, sideways-drift veer cues, crossing announcements along the route, spoken turn-by-turn directions, live camera warnings on the phone, and what's left. Before it: [`HANDOFF-2026-12-01-walk-test.md`](HANDOFF-2026-12-01-walk-test.md) (the first real walk, and the untested Wi-Fi setup-page firmware). Read both after this file.
 
 Read this before working on Strider. It records what exists, what is tested and what is not, the measurements behind the decisions, the hardware gotchas, and what to do next. `CLAUDE.md` (shared) has the Expo SDK 58 rules: read versioned docs before using an API, `npx expo install`, lint + typecheck before done.
 
