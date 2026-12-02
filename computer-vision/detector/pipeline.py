@@ -27,6 +27,7 @@ if str(_DETECTOR_DIR) not in sys.path:
 from corridor import CORRIDOR_X, ConfirmState, DepthFinding, analyse, confirm
 from depth import DepthModel, colourise
 from eval_log import EvalLog
+from ort_session import cpu_session
 from failure_reason import quiet_failure_reason
 from hold_memory import apply_hold_memory
 from policy import Box, Cue, PolicyState, decide, quiet
@@ -164,8 +165,11 @@ class Pipeline:
 
     # ---- control -------------------------------------------------------
 
-    def start(self) -> None:
-        if not self._threads:
+    def start(self, live: bool = True) -> None:
+        """Start capture, and unless ``live`` is False the live detector and depth loops.
+        ``live=False`` is the viewer's ``--map-only``: the mapping bridge gets the CPU, and
+        the viewer page shows no video or cues."""
+        if not self._threads and live:
             for target, name in ((self._inference_loop, "detector"), (self._depth_loop, "depth")):
                 thread = threading.Thread(target=target, name=name, daemon=True)
                 thread.start()
@@ -391,11 +395,7 @@ class Pipeline:
 
     def _session(self, spec: DetectorSpec):
         if spec.name not in self._sessions:
-            import onnxruntime as ort
-
-            self._sessions[spec.name] = ort.InferenceSession(
-                str(spec.path), providers=["CPUExecutionProvider"]
-            )
+            self._sessions[spec.name] = cpu_session(spec.path)
         return self._sessions[spec.name]
 
     def _infer_once(self) -> None:

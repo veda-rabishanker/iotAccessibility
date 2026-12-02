@@ -215,8 +215,12 @@ export function nearestCrossing(here: LatLng, crossings: readonly RouteCrossing[
   return best;
 }
 
+/** ", with traffic lights" (or "" when the kind is unknown), to follow a crossing cue. */
+export function crossingKindWords(c: Pick<RouteCrossing, 'kind'>): string {
+  return { 'traffic-signals': ', with traffic lights', marked: ', marked crosswalk', unmarked: ', no markings', unknown: '' }[c.kind];
+}
+
 /** "Crossing ahead, with traffic lights." */
 export function crossingAheadSpoken(c: RouteCrossing): string {
-  const how = { 'traffic-signals': ', with traffic lights', marked: ', marked crosswalk', unmarked: ', no markings', unknown: '' }[c.kind];
-  return `Crossing ahead${how}.`;
+  return `Crossing ahead${crossingKindWords(c)}.`;
 }

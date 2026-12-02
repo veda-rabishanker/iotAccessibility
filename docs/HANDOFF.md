@@ -42,14 +42,15 @@ Real map needs `.env.local` (gitignored, never commit): `EXPO_PUBLIC_SUPABASE_UR
 node --experimental-strip-types --test src/lib/veer.test.ts src/lib/height.test.ts src/lib/sighting-bridge.test.ts
 node --experimental-strip-types --import ./src/lib/obstacle-map/test-resolve.mjs --test src/lib/obstacle-map/*.test.ts src/lib/routing/*.test.ts
 ```
-(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts: 33 + 78, all passing.
+(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts: 41 + 84, all passing.
 
-**Python** (`computer-vision/`): `python -m pip install -r requirements.txt`, then `python -m pytest detector tools -q` (140 passing).
+**Python** (`computer-vision/`): `python -m pip install -r requirements.txt`, then `python -m pytest detector tools -q` (142 passing).
 
 **Camera → map upload bridge** (laptop on the iPhone hotspot, ESP on a power bank):
 ```bash
 cd computer-vision
 python viewer/server.py --lan --esp32 http://<camera-ip>     # e.g. http://172.20.10.6
+python viewer/server.py --lan --esp32 http://<camera-ip> --map-only   # mapping walks: no live cues/depth, mapping model ~3 Hz
 ```
 `--lan` listens on the hotspot so the phone can send GPS (Windows asks to allow Python through the firewall: allow **Private networks**). `--esp32` starts on the collar stream instead of the webcam. The startup lines say whether uploads go to Supabase (needs `.env.local` at the repo root; the laptop reads the same file as the app) and which detector is loaded. Then start a walking session in the app (loaded from this laptop's Metro, not `--tunnel`, or set `EXPO_PUBLIC_STRIDER_BRIDGE_URL`). Status: `GET http://localhost:8080/api/mapping`; every report and its upload result: `computer-vision/logs/sightings-<date>.jsonl`. Viewer: `python viewer/server.py` → http://127.0.0.1:8080 (see `computer-vision/README.md` and `viewer/README.md`). Model weights are gitignored; `detector/download_model.py` and `tools/export_models.py` (needs `tools/.venv-export` with Ultralytics) create them.
 
@@ -81,7 +82,7 @@ All measured; details and tables in `computer-vision/firmware/README.md`.
 | Live camera view | Done, used on iPhone | `src/app/live-view.tsx` | "Camera X fps · shown Y fps" readout; phone draws 10 fps at VGA |
 | Veer, manual test screen | **Tested by the user, "works good enough"** | `src/app/veer-test.tsx`, `src/hooks/use-veer.ts`, `src/lib/veer.ts` | Phone in trouser pocket |
 | Veer, automatic start/stop | Built, **not tried on a phone** | `CrossingAssist` in `src/lib/veer.ts`, `src/hooks/use-crossing-assist.ts`, `src/app/session.tsx` | 23 tests incl. a replay of a real pocket walk |
-| Veer arms only at route crossings | Built, **not tried on a phone** | `use-crossing-assist.ts` + routing | "Crossing ahead (with traffic lights)" within 30 m |
+| Veer arms only at route crossings | Built, **not tried on a phone** | `use-crossing-assist.ts` + routing | "Crossing ahead (with traffic lights)" 25 m before, along the route, only with a fix ≤15 m; "At the crossing" on stopping at the kerb (`src/lib/routing/crossing-announce.ts`) |
 | Routing (alternatives, obstacle scoring, detours, crossings) | Built, live services checked from Node, **screens not tried on a phone** | `src/lib/routing/*`, `src/app/route-ready.tsx` | Valhalla + Overpass, keyless public servers |
 | Community map (Supabase) | **Connected and verified live** | `src/lib/obstacle-map/*`, `supabase/migrations/*` | 6/6 live checks; see section 7 |
 | Manual obstacle report | Built (by the map's author) | `src/app/report-obstacle.tsx` | Saves to Supabase when `.env.local` is set |
@@ -102,9 +103,10 @@ All measured; details and tables in `computer-vision/firmware/README.md`.
 ### Veer detection (phone, `src/lib/veer.ts`)
 - **Why the phone and not the camera:** camera-only veer (frame-to-frame heading, `computer-vision/detector/veer.py`) caught 73-83% of veers with 1.9-3.5 false alerts per 2 min on ADVIO (`tools/eval_veer.py`); the phone gyroscope scored 100% / 0-1.2. A false "veering right" mid-street is dangerous, so the phone leads; the camera code stays as a future cross-check.
 - `HeadingTracker`: gyroscope turn rate about gravity (accelerometer low-pass), so any pocket tilt works; heading in degrees, **positive = turned right**.
-- `VeerMonitor`: smooths over ~2 strides (trouser-pocket thigh twist), cues past **12°** for **1 s**, repeats every 2.5 s, resets within 6°.
+- `VeerMonitor`: smooths over ~2 strides (trouser-pocket thigh twist), cues past **12°** for **1 s**, repeats every 2.5 s, resets within 6°. Still used by the veer test screen only.
+- `DriftMonitor` (used by `CrossingAssist` since 2026-12-01): cues on **sideways distance**, not angle: `sum(speed·dt·sin(heading − reference))`, cue at **0.75 m** held 0.6 s or at once past **1.2 m**, released under 0.4 m, no repeat while already turning back ≥5°, repeats every 3 s. Speed is GPS speed when the fix is ≤20 m and it looks like walking, else 1.0 m/s. Reference = curb direction, unless the first 2.5 s of walking is >15° off it (turned while stepping off). Why: blind walkers leave a 1.8 m crosswalk with only 5–9° average heading error, so the 12° rule fired late and a steady 8° drift never fired (see `reports/Walking obstacle and veer detection.md`).
 - `SettleDetector`: locks the direction once the phone has been **still for 1 s**. A fixed 3 s delay failed on a real phone: pocketing took 4.3 s and the lock averaged it in ("veering left" while standing). That real walk is replayed in the tests.
-- `CrossingAssist` (no button): stand still 1.5 s → armed; keeps the latest still second as the direction (re-aligning at the curb counts); walk off → "Crossing."; slow drift → cue; a quick turn (>22° in 1.5 s) is deliberate, no cue; ends on turning ≥45°, stopping 1 s, or 30 s. With a route, `armed` is set from GPS: only within 30 m of one of the route's crossings.
+- `CrossingAssist` (no button): stand still 1.5 s → armed; keeps the latest still second as the direction (re-aligning at the curb counts); walk off → "Crossing."; slow drift → cue; a quick turn (>22° in 1.5 s) is deliberate, no cue; ends on turning ≥45°, stopping 1 s, 30 s, or walking the crossing's length + 2 m (length from the route). With a route, `armed` is set from GPS: only within 30 m of one of the route's crossings.
 - Cues are spoken (`expo-speech`; **muted by the iPhone silent switch**) and buzzed (`expo-haptics`; left one long, right two short).
 
 ### Routing (`src/lib/routing/`)

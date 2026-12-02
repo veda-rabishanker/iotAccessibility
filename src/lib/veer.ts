@@ -25,6 +25,8 @@ export type VeerCue = {
   t: number;
   side: VeerSide;
   offByDeg: number;
+  /** Metres to the side of the line, for cues from `DriftMonitor`. */
+  offByM?: number;
   speech: string;
 };
 
@@ -224,12 +226,159 @@ export class VeerMonitor {
   }
 }
 
+export type DriftOptions = {
+  /** Walking speed when nothing better is known (m/s). Blind cane travellers walk ~1 m/s. */
+  speedMps?: number;
+  /** Cue once the walker is this far to the side of the line (m), held for `holdS`. */
+  cueM?: number;
+  /** Cue at once past this (m), no hold. */
+  urgentM?: number;
+  holdS?: number;
+  /** Back within this (m): the veer is over and the next one cues afresh. */
+  releaseM?: number;
+  /** Already turning back toward the line by at least this (degrees): don't nag. */
+  turnBackDeg?: number;
+  repeatS?: number;
+  /** Heading average for "turning back" (about one stride, so the thigh twist cancels). */
+  smoothS?: number;
+  /** The first `checkS` of walking is compared with the curb direction... */
+  checkS?: number;
+  /** ...and if it is this far off, the walker turned while stepping off: use the walking
+   * direction instead. */
+  recheckDeg?: number;
+};
+
+/**
+ * Turns a heading stream into "Veering left/right." cues from how far the walker has
+ * drifted SIDEWAYS off the line they set out on, not from the heading angle.
+ *
+ * Why: blind walkers leave a 1.8 m crosswalk while their average heading error is only
+ * 5-9 degrees (Kallie et al. 2007; Guth et al. 2017), so a 12-degree trigger fires after
+ * they are already off it, and a steady 8-degree drift never fires at all. Sideways
+ * distance is `sum(speed * dt * sin(heading - reference))`; it cues at ~0.75 m, which
+ * leaves room before the edge of a typical crosswalk.
+ *
+ * The reference is the direction locked at the curb (standing still, so stride twist
+ * doesn't bias it). If the first `checkS` of walking runs more than `recheckDeg` off it,
+ * the walker turned as they stepped off and the walking direction is used instead.
+ * Heading is relative (gyro), so compass error near cars and the pocket angle cancel.
+ */
+export class DriftMonitor {
+  reference: number | null = null;
+  /** Metres to the side of the line, positive = right. */
+  lateralM = 0;
+  /** Metres walked since the crossing started. */
+  walkedM = 0;
+  /** Set from GPS when it has a trustworthy speed; otherwise `speedMps` is used. */
+  speedMps: number;
+  private startT = 0;
+  private lastT: number | null = null;
+  private checked = false;
+  private early: { t: number; h: number }[] = [];
+  private recent: { t: number; h: number }[] = [];
+  private offSince: number | null = null;
+  private cuedThisVeer = false;
+  private lastCueT = -Infinity;
+  readonly o: Required<DriftOptions>;
+
+  constructor(options: DriftOptions = {}) {
+    this.o = {
+      speedMps: options.speedMps ?? 1.0,
+      cueM: options.cueM ?? 0.75,
+      urgentM: options.urgentM ?? 1.2,
+      holdS: options.holdS ?? 0.6,
+      releaseM: options.releaseM ?? 0.4,
+      turnBackDeg: options.turnBackDeg ?? 5,
+      repeatS: options.repeatS ?? 3,
+      smoothS: options.smoothS ?? 1.1,
+      checkS: options.checkS ?? 2.5,
+      recheckDeg: options.recheckDeg ?? 15,
+    };
+    this.speedMps = this.o.speedMps;
+  }
+
+  /** Start a crossing at `t`, heading `curbHeading` (degrees, positive = right). */
+  start(t: number, curbHeading: number): void {
+    this.reference = curbHeading;
+    this.lateralM = 0;
+    this.walkedM = 0;
+    this.startT = t;
+    this.lastT = t;
+    this.checked = false;
+    this.early = [];
+    this.recent = [];
+    this.offSince = null;
+    this.cuedThisVeer = false;
+    this.lastCueT = -Infinity;
+  }
+
+  /** Smoothed degrees off the reference (positive = right), or null before a start. */
+  offsetDeg(): number | null {
+    if (this.reference === null || this.recent.length === 0) return null;
+    return this.recent.reduce((a, r) => a + r.h, 0) / this.recent.length - this.reference;
+  }
+
+  update(t: number, heading: number): VeerCue | null {
+    if (this.reference === null || this.lastT === null) return null;
+    const dt = Math.max(0, Math.min(0.25, t - this.lastT));
+    this.lastT = t;
+    this.recent.push({ t, h: heading });
+    while (this.recent.length > 0 && this.recent[0].t < t - this.o.smoothS) this.recent.shift();
+
+    if (!this.checked) {
+      this.early.push({ t, h: heading });
+      if (t - this.startT >= this.o.checkS) {
+        this.checked = true;
+        const walking = this.early.reduce((a, r) => a + r.h, 0) / this.early.length;
+        if (Math.abs(walking - this.reference) > this.o.recheckDeg) {
+          // Turned while stepping off: measure from the way they are actually walking.
+          this.reference = walking;
+          this.lateralM = 0;
+        }
+      }
+    }
+
+    const step = this.speedMps * dt;
+    this.walkedM += step;
+    this.lateralM += step * Math.sin(((heading - this.reference) * Math.PI) / 180);
+    const off = Math.abs(this.lateralM);
+    const side: VeerSide = this.lateralM > 0 ? 'right' : 'left';
+
+    if (off < this.o.releaseM) {
+      this.offSince = null;
+      this.cuedThisVeer = false;
+      return null;
+    }
+    if (off < this.o.cueM) {
+      this.offSince = null;
+      return null;
+    }
+    if (this.offSince === null) this.offSince = t;
+    const urgent = off >= this.o.urgentM;
+    if (!urgent && t - this.offSince < this.o.holdS) return null;
+    // Already turning back toward the line: let them finish the correction.
+    const smoothed = this.offsetDeg() ?? 0;
+    const turningBack = side === 'right' ? smoothed <= -this.o.turnBackDeg : smoothed >= this.o.turnBackDeg;
+    if (turningBack) return null;
+    if (this.cuedThisVeer && t - this.lastCueT < this.o.repeatS) return null;
+    this.lastCueT = t;
+    this.cuedThisVeer = true;
+    return {
+      t,
+      side,
+      offByDeg: Math.round(Math.abs(smoothed) * 10) / 10,
+      offByM: Math.round(off * 100) / 100,
+      speech: `Veering ${side}.`,
+    };
+  }
+}
+
 export type CrossingState = 'walking' | 'standing' | 'crossing';
 
 export type CrossingEvent =
   | { type: 'start'; t: number; lock: number }
   | { type: 'cue'; t: number; cue: VeerCue }
-  | { type: 'end'; t: number; reason: 'stopped' | 'turned' | 'timeout' };
+  | { type: 'end'; t: number; reason: 'stopped' | 'turned' | 'timeout' | 'crossed' };
 
 /**
  * Starts and ends veer monitoring on its own, with no button: a walker stops at the curb,
@@ -237,9 +386,11 @@ export type CrossingEvent =
  * average of the latest still second (so re-aligning at the curb counts); walking off
  * starts the crossing with that direction locked.
  *
- * During a crossing, slow drifts cue "Veering left/right." A quick turn (more than
- * `quickTurnDeg` within 1.5 s) is taken as deliberate and not cued; turning
- * `turnEndDeg` or more, stopping for `stopEndS`, or `maxCrossS` passing ends it.
+ * During a crossing, drifting about 0.75 m sideways cues "Veering left/right."
+ * (`DriftMonitor`). A quick turn (more than `quickTurnDeg` within 1.5 s) is taken as
+ * deliberate and not cued; turning `turnEndDeg` or more, stopping for `stopEndS`,
+ * `maxCrossS` passing, or walking the crossing's length plus `pastEndM` ends it.
+ * Set `crossingLengthM` (from the route) and `speedMps` (from GPS) when known.
  *
  * Feed it every gyroscope sample: `rate` is the gyro magnitude (rad/s), `heading` the
  * tracker's heading (degrees, positive = right). Set `armed` to limit starts to known
@@ -250,7 +401,9 @@ export class CrossingAssist {
   /** Whether a stop may start a crossing. With a planned route, the app sets this from GPS
    * (near one of the route's crossings); without one it stays true, so any stop arms it. */
   armed = true;
-  readonly monitor: VeerMonitor;
+  /** Length of the crossing being approached (m), from the route; null if unknown. */
+  crossingLengthM: number | null = null;
+  readonly monitor: DriftMonitor;
   private activity = 0;
   private lastT: number | null = null;
   private stillSince: number | null = null;
@@ -259,7 +412,7 @@ export class CrossingAssist {
   private movingSince: number | null = null;
   private crossStart = 0;
   private offsets: { t: number; off: number }[] = [];
-  private readonly o: Required<CrossingAssistOptions>;
+  private readonly o: Required<Omit<CrossingAssistOptions, 'drift'>>;
 
   constructor(options: CrossingAssistOptions = {}) {
     this.o = {
@@ -272,8 +425,14 @@ export class CrossingAssist {
       turnEndDeg: options.turnEndDeg ?? 45,
       quickTurnDeg: options.quickTurnDeg ?? 22,
       activityTauS: options.activityTauS ?? 0.3,
+      pastEndM: options.pastEndM ?? 2,
     };
-    this.monitor = new VeerMonitor();
+    this.monitor = new DriftMonitor(options.drift);
+  }
+
+  /** Walking speed from GPS; ignored unless it looks like walking. */
+  set speedMps(v: number | null) {
+    this.monitor.speedMps = v !== null && v >= 0.4 && v <= 2.2 ? v : this.monitor.o.speedMps;
   }
 
   update(t: number, rate: number, heading: number): CrossingEvent[] {
@@ -308,7 +467,7 @@ export class CrossingAssist {
       this.state = 'crossing';
       this.crossStart = t;
       this.offsets = [];
-      this.monitor.lock(this.candidate);
+      this.monitor.start(t, this.candidate);
       return [{ type: 'start', t, lock: this.candidate }];
     }
     return [];
@@ -318,17 +477,20 @@ export class CrossingAssist {
     if (stillFor >= this.o.stopEndS) return this.end(t, 'stopped', 'standing');
     if (t - this.crossStart > this.o.maxCrossS) return this.end(t, 'timeout', 'walking');
     const cue = this.monitor.update(t, heading);
-    const off = this.monitor.offset() ?? 0;
+    const off = this.monitor.offsetDeg() ?? 0;
     this.offsets.push({ t, off });
     while (this.offsets.length > 0 && this.offsets[0].t < t - 1.5) this.offsets.shift();
     if (Math.abs(off) >= this.o.turnEndDeg) return this.end(t, 'turned', 'walking');
+    if (this.crossingLengthM !== null && this.monitor.walkedM >= this.crossingLengthM + this.o.pastEndM) {
+      return this.end(t, 'crossed', 'walking');
+    }
     if (!cue) return [];
     const change = Math.abs(off - this.offsets[0].off);
     if (change > this.o.quickTurnDeg) return []; // turning on purpose, not drifting
     return [{ type: 'cue', t, cue }];
   }
 
-  private end(t: number, reason: 'stopped' | 'turned' | 'timeout', next: CrossingState): CrossingEvent[] {
+  private end(t: number, reason: 'stopped' | 'turned' | 'timeout' | 'crossed', next: CrossingState): CrossingEvent[] {
     this.state = next;
     this.candidate = null;
     if (next === 'standing') this.candidate = this.stillBuf.reduce((a, s) => a + s.h, 0) / Math.max(1, this.stillBuf.length);
@@ -346,4 +508,7 @@ export type CrossingAssistOptions = {
   turnEndDeg?: number;
   quickTurnDeg?: number;
   activityTauS?: number;
+  /** End the crossing this far past its far kerb (m), when its length is known. */
+  pastEndM?: number;
+  drift?: DriftOptions;
 };

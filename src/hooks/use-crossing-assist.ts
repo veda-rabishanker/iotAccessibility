@@ -5,8 +5,9 @@ import * as Speech from 'expo-speech';
 import { useEffect, useRef, useState } from 'react';
 
 import { deliver } from '@/hooks/use-veer';
-import { ARM_RADIUS_M, crossingAheadSpoken, nearestCrossing } from '@/lib/routing/plan';
-import type { RouteCrossing } from '@/lib/routing/types';
+import { CrossingAnnouncer } from '@/lib/routing/crossing-announce';
+import { ARM_RADIUS_M, nearestCrossing } from '@/lib/routing/plan';
+import type { PlannedRoute } from '@/lib/routing/types';
 import { CrossingAssist, HeadingTracker, type CrossingState, type VeerCue } from '@/lib/veer';
 
 const SENSOR_INTERVAL_MS = 20;
@@ -24,15 +25,22 @@ export type CrossingAssistStatus = {
 
 /**
  * Veer detection that starts and stops itself during a walking session: stopping at a
- * curb arms it, walking off starts a crossing ("Crossing."), drifting off the curb
- * direction cues "Veering left/right.", and turning the corner, stopping again or 30 s
- * ends it. Phone in a trouser pocket; no button. Sensors run only while `enabled`.
+ * curb arms it, walking off starts a crossing ("Crossing."), drifting about 0.75 m
+ * sideways cues "Veering left/right.", and turning the corner, stopping again, walking
+ * past the far kerb or 30 s ends it. Phone in a trouser pocket; no button. Sensors run
+ * only while `enabled`.
  *
- * With the route's `crossings`, it watches GPS: it says "Crossing ahead" within ~30 m of
- * each one and only arms there, so a stop at a shop door does not start a crossing. If
- * location is off or unavailable, any stop arms it.
+ * With a planned `route`, it watches GPS: it says "Crossing ahead" 25 m before each
+ * crossing (along the route, only with a good fix) and "At the crossing" when the walker
+ * stops at the kerb, and only arms near one, so a stop at a shop door does not start a
+ * crossing. GPS speed and the crossing's length feed the drift estimate. If location is
+ * off or unavailable, any stop arms it.
  */
-export function useCrossingAssist(enabled: boolean, crossings: RouteCrossing[] | null = null): CrossingAssistStatus {
+export function useCrossingAssist(
+  enabled: boolean,
+  route: Pick<PlannedRoute, 'points' | 'crossings'> | null = null,
+): CrossingAssistStatus {
+  const crossings = route?.crossings ?? null;
   const [status, setStatus] = useState<CrossingAssistStatus>({
     state: 'off',
     lastCue: null,
@@ -55,7 +63,6 @@ export function useCrossingAssist(enabled: boolean, crossings: RouteCrossing[] |
     tracker.current.reset();
     assist.current = new CrossingAssist();
     startT.current = null;
-    const announced = new Set<number>();
 
     (async () => {
       try {
@@ -101,17 +108,25 @@ export function useCrossingAssist(enabled: boolean, crossings: RouteCrossing[] |
           return;
         }
         if (cancelled) return;
+        const announcer = new CrossingAnnouncer(route?.points ?? [], crossings);
         const watch = await Location.watchPositionAsync(
-          { accuracy: Location.Accuracy.BestForNavigation, distanceInterval: 3, timeInterval: 1000 },
+          { accuracy: Location.Accuracy.BestForNavigation, distanceInterval: 0, timeInterval: 1000 },
           (fix) => {
-            const near = nearestCrossing({ lat: fix.coords.latitude, lng: fix.coords.longitude }, crossings);
+            const here = { lat: fix.coords.latitude, lng: fix.coords.longitude };
+            const accuracyM = fix.coords.accuracy ?? Infinity;
+            const near = nearestCrossing(here, crossings);
             const close = !!near && near.distanceM <= ARM_RADIUS_M;
             assist.current.armed = close;
-            if (close && near && !announced.has(near.crossing.alongM) && assist.current.state !== 'crossing') {
-              announced.add(near.crossing.alongM);
-              Speech.speak(crossingAheadSpoken(near.crossing), { rate: 1.05 });
+            if (assist.current.state !== 'crossing') {
+              assist.current.crossingLengthM = close && near ? near.crossing.lengthM : null;
             }
-            setStatus((s) => ({ ...s, routeAware: true, nearestCrossingM: near ? Math.round(near.distanceM) : null }));
+            assist.current.speedMps = accuracyM <= 20 ? fix.coords.speed : null;
+            const standing = assist.current.state === 'standing';
+            if (assist.current.state !== 'crossing') {
+              for (const said of announcer.update(here, accuracyM, standing)) Speech.speak(said.speech, { rate: 1.05 });
+            }
+            const ahead = announcer.next ? Math.max(0, Math.round(announcer.next.aheadM)) : null;
+            setStatus((s) => ({ ...s, routeAware: true, nearestCrossingM: ahead ?? (near ? Math.round(near.distanceM) : null) }));
           },
         );
         if (cancelled) watch.remove();

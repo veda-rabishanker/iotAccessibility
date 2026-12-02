@@ -28,6 +28,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ort_session import cpu_session
 from sightings import MIN_BOX_CONFIDENCE, CameraGeometry, Fix, SightingReporter
 from supabase_client import RejectedSighting, SupabaseConfig, report_sighting
 from tilt import TiltEstimator, camera_height_from_body_height
@@ -46,7 +47,8 @@ COURSE_MIN_SPEED = 0.5  # m/s; below this the phone's course is noise
 HEADING_BASELINE_M = 3.0  # recent fixes this far apart give a walking direction
 HEADING_WINDOW_S = 10.0
 TICK_S = 0.2  # tilt runs on every new frame up to this rate
-DETECT_PERIOD_S = 0.5  # mapping detector ~2 Hz (YOLOE-26m is ~226 ms on a laptop CPU)
+DETECT_PERIOD_S = 0.5  # mapping detector ~2 Hz alongside the live models (~360 ms each)
+MAP_ONLY_DETECT_PERIOD_S = 0.3  # ~3 Hz with the CPU to itself (--map-only): more chances per pole
 RETRY_S = 5.0
 MAX_QUEUE = 200
 DEFAULT_CAMERA_HEIGHT_M = 1.3
@@ -172,8 +174,12 @@ class MappingBridge:
         uploader: Uploader = report_sighting,
         log_dir: Path | None = LOG_DIR,
         clock: Callable[[], float] = time.monotonic,
+        detect_period_s: float = DETECT_PERIOD_S,
+        threads: int | None = None,
     ) -> None:
+        self._threads_n = threads
         self._frames = frames
+        self._detect_period_s = detect_period_s
         self._config = config
         self._detector = detector if detector is not None else mapping_detector()
         self._uploader = uploader
@@ -235,7 +241,7 @@ class MappingBridge:
             self._stop.wait(max(0.0, TICK_S - (self._clock() - started)))
 
     def step(self) -> list[dict]:
-        """One tick: new frame -> tilt, and every DETECT_PERIOD_S -> detector -> reports.
+        """One tick: new frame -> tilt, and every detect period -> detector -> reports.
         Returns the reports queued this tick (for tests)."""
         now = self._clock()
         with self._lock:
@@ -259,7 +265,7 @@ class MappingBridge:
         if estimate is not None:
             self._pitch_deg = estimate.pitch_down_deg
 
-        if now - self._last_detect < DETECT_PERIOD_S:
+        if now - self._last_detect < self._detect_period_s:
             return []
         self._last_detect = now
         boxes = self._detect(frame)
@@ -281,9 +287,7 @@ class MappingBridge:
     def _detect(self, frame: np.ndarray):
         path, vocab = self._detector
         if self._session is None:
-            import onnxruntime as ort
-
-            self._session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            self._session = cpu_session(path, self._threads_n)
         boxed = letterbox(frame)
         rgb = cv2.cvtColor(boxed.image, cv2.COLOR_BGR2RGB)
         tensor = (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]

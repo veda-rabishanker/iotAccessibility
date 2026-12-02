@@ -37,7 +37,8 @@ MODES = ("general", "crosswalk", "depth")
 if str(DETECTOR_DIR) not in sys.path:
     sys.path.insert(0, str(DETECTOR_DIR))
 
-from mapping import MappingBridge  # noqa: E402
+from ort_session import threads_per_session  # noqa: E402
+from mapping import DETECT_PERIOD_S, MAP_ONLY_DETECT_PERIOD_S, MappingBridge  # noqa: E402
 from pipeline import PIPELINE  # noqa: E402
 from supabase_client import load_config  # noqa: E402
 
@@ -661,6 +662,9 @@ def main() -> None:
                         help="also listen on the hotspot/LAN so the phone can send GPS fixes")
     parser.add_argument("--esp32", metavar="URL", default=None,
                         help="start on the ESP32 stream instead of the webcam, e.g. http://172.20.10.6")
+    parser.add_argument("--map-only", action="store_true",
+                        help="mapping walks: skip the live detector and depth so the mapping model "
+                             "gets the CPU (the page shows no video or cues)")
     args = parser.parse_args()
 
     raw_camera = args.esp32 or os.environ.get("CAMERA_URL", "").strip() or DEFAULT_CAMERA
@@ -680,9 +684,11 @@ def main() -> None:
         config = load_config()
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
-    BRIDGE = MappingBridge(PIPELINE.latest_frame, config)
+    BRIDGE = MappingBridge(PIPELINE.latest_frame, config,
+                           detect_period_s=MAP_ONLY_DETECT_PERIOD_S if args.map_only else DETECT_PERIOD_S,
+                           threads=threads_per_session(sessions=1) if args.map_only else None)
 
-    PIPELINE.start()
+    PIPELINE.start(live=not args.map_only)
     if args.esp32:
         PIPELINE.set_source_esp32(stream_url)
     BRIDGE.start()
@@ -694,6 +700,8 @@ def main() -> None:
     status = BRIDGE.status()
     print(f"Map uploads: {'Supabase' if status['configured'] else 'OFF (no .env.local); logged only'}"
           f", detector {status['detector'] or 'MISSING (export the models)'}", flush=True)
+    if args.map_only:
+        print("Map-only: live cues and depth are off; the page shows no video.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

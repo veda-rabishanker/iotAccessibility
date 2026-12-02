@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CrossingAssist, HeadingTracker, SettleDetector, VeerMonitor, type CrossingEvent, type Vec3 } from './veer.ts';
+import { CrossingAssist, DriftMonitor, HeadingTracker, SettleDetector, VeerMonitor, type CrossingEvent, type Vec3 } from './veer.ts';
 
 const RATE = 50; // Hz, the sensor rate the app asks for.
 
@@ -353,4 +353,91 @@ test('crossing: not armed (no route crossing nearby) means a stop does not start
     { seconds: 6, kind: 'walk', heading: straight(0) },
   ]).flatMap((s) => later.update(s.t, s.rate, s.heading));
   assert.equal(ev.filter((e) => e.type === 'start').length, 1);
+});
+
+// ---- Sideways drift (DriftMonitor) -----------------------------------------------
+// Blind walkers leave a crosswalk while their heading is only 5-9 degrees off, so cues
+// come from metres to the side, not from the angle.
+
+/** Feed a crossing to a DriftMonitor at 50 Hz with stride twist; returns cues and the
+ * monitor. `heading(t)` is degrees off the curb direction, positive = right. */
+function drift(seconds: number, heading: (t: number) => number, twistDeg = 14) {
+  const m = new DriftMonitor();
+  m.start(0, 0);
+  const cues = [];
+  for (let i = 1; i <= seconds * 50; i++) {
+    const t = i / 50;
+    const cue = m.update(t, heading(t) + twistDeg * Math.sin(2 * Math.PI * 0.9 * t));
+    if (cue) cues.push({ ...cue, lateralM: m.lateralM });
+  }
+  return { cues, m };
+}
+
+test('drift: a steady 8-degree drift (never cued by the old 12-degree rule) cues before 1 m off', () => {
+  // Facing straight for the first 3 s (passes the step-off check), then 8 degrees right.
+  const { cues } = drift(20, (t) => (t < 3 ? 0 : 8));
+  assert.ok(cues.length > 0, 'expected a cue');
+  assert.equal(cues[0].side, 'right');
+  assert.ok(cues[0].lateralM >= 0.75 && cues[0].lateralM < 1.0, `cued at ${cues[0].lateralM.toFixed(2)} m`);
+  // The old heading rule on the same walk: silent.
+  assert.deepEqual(cuesFor(walk(20, (t) => -8 * Math.min(1, Math.max(0, (t - 3) / 0.5)))), []);
+});
+
+test('drift: a slow 1 deg/s curve to the left cues left before 1 m off', () => {
+  const { cues } = drift(20, (t) => -1 * t);
+  assert.ok(cues.length > 0 && cues[0].side === 'left');
+  assert.ok(Math.abs(cues[0].lateralM) < 1.0, `cued at ${cues[0].lateralM.toFixed(2)} m`);
+});
+
+test('drift: walking straight for 30 s with stride twist never cues', () => {
+  const { cues, m } = drift(30, () => 0, 18);
+  assert.deepEqual(cues, []);
+  assert.ok(Math.abs(m.lateralM) < 0.2, `ended ${m.lateralM.toFixed(2)} m off`);
+});
+
+test('drift: no repeat while the walker is already turning back toward the line', () => {
+  // 10 degrees right until past the cue, then turn back 15 degrees left of the line. The
+  // only cue is the first one, until the over-correction itself goes 0.75 m left.
+  const { cues } = drift(16, (t) => (t < 7 ? 10 : -15));
+  assert.equal(cues[0].side, 'right');
+  assert.ok(cues.slice(1).every((c) => c.side === 'left'), JSON.stringify(cues.map((c) => [c.t, c.side])));
+});
+
+test('drift: still off and not correcting, it repeats every 3 s', () => {
+  const { cues } = drift(16, () => 10);
+  assert.ok(cues.length >= 3, `got ${cues.length}`);
+  for (let i = 1; i < cues.length; i++) assert.ok(cues[i].t - cues[i - 1].t >= 3 - 1e-9);
+});
+
+test('drift: turning while stepping off re-measures from the walking direction', () => {
+  // Locked facing 0 at the curb, but walked off at 20 degrees and kept straight on that.
+  const { cues, m } = drift(15, () => 20);
+  assert.deepEqual(cues, []);
+  assert.ok(m.reference !== null && Math.abs(m.reference - 20) < 3, `reference ${m.reference}`);
+});
+
+test('drift: faster walking (GPS speed) reaches the cue distance sooner', () => {
+  const at = (speed: number) => {
+    const m = new DriftMonitor();
+    m.start(0, 0);
+    m.speedMps = speed;
+    for (let i = 1; i <= 1000; i++) {
+      const cue = m.update(i / 50, 10);
+      if (cue) return i / 50;
+    }
+    return Infinity;
+  };
+  assert.ok(at(1.4) < at(0.8));
+});
+
+test('crossing: ends on its own once past the far kerb when the length is known', () => {
+  const assist = new CrossingAssist();
+  assist.crossingLengthM = 12;
+  const ev = day([
+    { seconds: 4, kind: 'stand', heading: straight(0) },
+    { seconds: 25, kind: 'walk', heading: straight(0) },
+  ]).flatMap((s) => assist.update(s.t, s.rate, s.heading));
+  const end = ev.find((e) => e.type === 'end');
+  // 14 m at 1 m/s after stepping off at ~4.4 s.
+  assert.ok(end && end.type === 'end' && end.reason === 'crossed' && end.t > 17 && end.t < 20, JSON.stringify(end));
 });

@@ -115,7 +115,7 @@ export default function SessionScreen() {
   const [activeRoute] = useState(() => getActiveRoute(destination));
   const crossing = useCrossingAssist(
     phase === 'active' && CROSSING_MODES.has(modeKey),
-    activeRoute?.crossings ?? null,
+    activeRoute,
   );
   const nextCrossing =
     crossing.routeAware && crossing.nearestCrossingM !== null && crossing.state !== 'crossing'

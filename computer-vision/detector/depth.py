@@ -36,11 +36,9 @@ class DepthModel:
     def _load(self):
         if self._session is None and not self._failed:
             try:
-                import onnxruntime as ort
+                from ort_session import cpu_session
 
-                self._session = ort.InferenceSession(
-                    str(self._path), providers=["CPUExecutionProvider"]
-                )
+                self._session = cpu_session(self._path)
                 self._input_name = self._session.get_inputs()[0].name
             except Exception:
                 self._failed = True
