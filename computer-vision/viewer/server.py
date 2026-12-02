@@ -475,6 +475,8 @@ class Handler(BaseHTTPRequestHandler):
     def _send_cue(self) -> None:
         snap = PIPELINE.snapshot()
         snap.pop("jpeg", None)
+        # The laptop's clock, so the phone can tell a cue's age without trusting its own.
+        snap["now"] = time.time()
         self._send_json(200, snap)
 
     def _webcam_stream(self) -> None:

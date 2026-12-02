@@ -39,10 +39,10 @@ Real map needs `.env.local` (gitignored, never commit): `EXPO_PUBLIC_SUPABASE_UR
 
 **JS tests** (Node's own runner, no Jest):
 ```bash
-node --experimental-strip-types --test src/lib/veer.test.ts src/lib/height.test.ts src/lib/sighting-bridge.test.ts
+node --experimental-strip-types --test src/lib/veer.test.ts src/lib/height.test.ts src/lib/sighting-bridge.test.ts src/lib/live-cues.test.ts
 node --experimental-strip-types --import ./src/lib/obstacle-map/test-resolve.mjs --test src/lib/obstacle-map/*.test.ts src/lib/routing/*.test.ts
 ```
-(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts: 44 + 91, all passing.
+(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts: 49 + 91, all passing.
 
 **Python** (`computer-vision/`): `python -m pip install -r requirements.txt`, then `python -m pytest detector tools -q` (142 passing).
 
@@ -107,6 +107,7 @@ All measured; details and tables in `computer-vision/firmware/README.md`.
 - `DriftMonitor` (used by `CrossingAssist` since 2026-12-01): cues on **sideways distance**, not angle: `sum(speed·dt·sin(heading − reference))`, cue at **0.75 m** held 0.6 s or at once past **1.2 m**, released under 0.4 m, no repeat while already turning back ≥5°, repeats every 3 s. Speed is GPS speed when the fix is ≤20 m and it looks like walking, else 1.0 m/s. Reference = curb direction, unless the first 2.5 s of walking is >15° off it (turned while stepping off). Why: blind walkers leave a 1.8 m crosswalk with only 5–9° average heading error, so the 12° rule fired late and a steady 8° drift never fired (see `reports/Walking obstacle and veer detection.md`).
 - `SettleDetector`: locks the direction once the phone has been **still for 1 s**. A fixed 3 s delay failed on a real phone: pocketing took 4.3 s and the lock averaged it in ("veering left" while standing). That real walk is replayed in the tests.
 - `CrossingAssist` (no button): stand still 1.5 s → armed; keeps the latest still second as the direction (re-aligning at the curb counts); walk off → "Crossing."; slow drift → cue; a quick turn (>22° in 1.5 s) is deliberate, no cue; ends on turning ≥45°, stopping 1 s, 30 s, or walking the crossing's length + 2 m (length from the route). **Back-to-back crossings:** when the next route crossing starts within 20 m of this one's far kerb (a corner, a median), the app sets `chainNext`; after this crossing ends, the next starts without a stop once the walking direction is steady (two strides agreeing within 6°), locked on that direction.
+- **Live camera warnings on the phone** (`src/lib/live-cues.ts`, `src/hooks/use-live-cues.ts`, 2026-12-01): during a session the phone polls the laptop's `GET /api/cue` every 400 ms and speaks each NEW cue once (the laptop's policy picks one cue by priority and holds it 4 s; the reply now carries the laptop clock `now`). Dropped: cues older than 1.5 s, the same warning within 8 s, and mid-crossing anything but an approaching vehicle or a drop. Urgent cues interrupt speech and buzz hard. No GPS needed, so it works indoors. Off with `--map-only` (no live models).
 - **Spoken directions** (`src/lib/routing/turns.ts`, `src/hooks/use-turn-guide.ts`): Valhalla is asked for `directions_type: 'instructions'`; each maneuver is placed in metres along the route. On Start: "Route: 850 metres, about 11 minutes. Walk east on …". Then "In 30 metres, turn left onto …", the instruction itself within 10 m, arrival, and "You are off the route." / "Back on the route." (25 m / 15 m). Silent with a fix worse than 25 m, and held during a crossing (said after it). Routes planned before this change have no maneuvers, so plan the route again. With a route, `armed` is set from GPS: only within 30 m of one of the route's crossings.
 - Cues are spoken (`expo-speech`; **muted by the iPhone silent switch**) and buzzed (`expo-haptics`; left one long, right two short).
 
