@@ -42,7 +42,7 @@ Real map needs `.env.local` (gitignored, never commit): `EXPO_PUBLIC_SUPABASE_UR
 node --experimental-strip-types --test src/lib/veer.test.ts src/lib/height.test.ts src/lib/sighting-bridge.test.ts
 node --experimental-strip-types --import ./src/lib/obstacle-map/test-resolve.mjs --test src/lib/obstacle-map/*.test.ts src/lib/routing/*.test.ts
 ```
-(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts: 44 + 92, all passing.
+(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts: 44 + 91, all passing.
 
 **Python** (`computer-vision/`): `python -m pip install -r requirements.txt`, then `python -m pytest detector tools -q` (142 passing).
 
