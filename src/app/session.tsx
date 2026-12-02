@@ -8,6 +8,7 @@ import { colors, radii, spacing, type } from '@/constants/strider-theme';
 import { useCrossingAssist } from '@/hooks/use-crossing-assist';
 import { useRouteWarnings } from '@/hooks/use-route-warnings';
 import { useSightingBridge } from '@/hooks/use-sighting-bridge';
+import { useTurnGuide } from '@/hooks/use-turn-guide';
 import { useWalkFix } from '@/hooks/use-walk-fix';
 import { getActiveRoute } from '@/lib/routing/active-route';
 
@@ -127,11 +128,13 @@ export default function SessionScreen() {
   const walkFix = useWalkFix(walking);
   const bridge = useSightingBridge(walking, walkFix.fix);
   const warnings = useRouteWarnings(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
+  // Spoken directions: the phone is in a pocket, so the route is told, not shown.
+  const turns = useTurnGuide(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
   const warningsText =
     warnings.count === null
       ? ''
       : `Route obstacles: ${warnings.count} on the map along this route.${warnings.last ? ` Last: ${warnings.last.speech}` : ''}`;
-  const mapText = [walkFix.error ?? '', bridge.text, warningsText].filter(Boolean).join('\n');
+  const mapText = [turns.text ?? '', walkFix.error ?? '', bridge.text, warningsText].filter(Boolean).join('\n');
   const crossingText =
     crossing.error ??
     (crossing.state === 'crossing' && crossing.lastCue

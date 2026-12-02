@@ -11,6 +11,9 @@ import type { PlannedRoute } from '@/lib/routing/types';
 import { CrossingAssist, HeadingTracker, type CrossingState, type VeerCue } from '@/lib/veer';
 
 const SENSOR_INTERVAL_MS = 20;
+/** The next crossing starts within this of the last one's far kerb (a corner, a median):
+ * start it without waiting for a stop. */
+const CHAIN_GAP_M = 20;
 
 export type CrossingAssistStatus = {
   /** 'off' while disabled or before the sensors start. */
@@ -63,6 +66,19 @@ export function useCrossingAssist(
     tracker.current.reset();
     assist.current = new CrossingAssist();
     startT.current = null;
+    // Route crossings in walking order; which one a stop is next to, and which is underway.
+    const ordered = [...(crossings ?? [])].sort((a, b) => a.alongM - b.alongM);
+    let nearIdx = -1;
+    let currentIdx = -1;
+    const onStart = (chained: boolean) => {
+      const idx = chained ? currentIdx + 1 : nearIdx;
+      const c = ordered[idx];
+      if (!c) return;
+      currentIdx = idx;
+      assist.current.crossingLengthM = c.lengthM;
+      const following = ordered[idx + 1];
+      assist.current.chainNext = !!following && following.alongM - (c.alongM + c.lengthM) <= CHAIN_GAP_M;
+    };
 
     (async () => {
       try {
@@ -86,6 +102,7 @@ export function useCrossingAssist(
           const before = assist.current.state;
           for (const event of assist.current.update(t, Math.hypot(m.x, m.y, m.z), heading)) {
             if (event.type === 'start') {
+              onStart(event.chained);
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               Speech.speak('Crossing.', { rate: 1.05 });
             } else if (event.type === 'cue') {
@@ -117,14 +134,16 @@ export function useCrossingAssist(
             const near = nearestCrossing(here, crossings);
             const close = !!near && near.distanceM <= ARM_RADIUS_M;
             assist.current.armed = close;
-            if (assist.current.state !== 'crossing') {
-              assist.current.crossingLengthM = close && near ? near.crossing.lengthM : null;
-            }
             assist.current.speedMps = accuracyM <= 20 ? fix.coords.speed : null;
             const standing = assist.current.state === 'standing';
             if (assist.current.state !== 'crossing') {
               for (const said of announcer.update(here, accuracyM, standing)) Speech.speak(said.speech, { rate: 1.05 });
             }
+            // The crossing a stop here would start: the next one along the route if it's
+            // close (at a corner the nearest kerb may be the one just crossed), else the nearest.
+            const upcoming = announcer.next && Math.abs(announcer.next.aheadM) <= ARM_RADIUS_M ? announcer.next.crossing : null;
+            const target = upcoming ?? (close && near ? near.crossing : null);
+            nearIdx = target ? ordered.indexOf(target) : -1;
             const ahead = announcer.next ? Math.max(0, Math.round(announcer.next.aheadM)) : null;
             setStatus((s) => ({ ...s, routeAware: true, nearestCrossingM: ahead ?? (near ? Math.round(near.distanceM) : null) }));
           },

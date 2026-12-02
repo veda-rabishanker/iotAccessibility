@@ -56,6 +56,8 @@ export type PlannedRoute = {
   durationS: number;
   obstacles: RouteObstacle[];
   crossings: RouteCrossing[];
+  /** Turn-by-turn steps for spoken directions (absent on routes planned before 2026-12-01). */
+  maneuvers?: RouteManeuver[];
   /** Length plus obstacle penalties, in metres: lower is better. */
   scoreM: number;
   /** Short, speakable reasons this route is offered, e.g. "Fewest obstacles". */
