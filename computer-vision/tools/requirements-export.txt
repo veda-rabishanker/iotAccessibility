@@ -2,3 +2,4 @@ ultralytics>=8.4
 onnx
 onnxslim
 onnxruntime
+transformers>=4.45  # export_depth.py (Depth Anything V2 Small)

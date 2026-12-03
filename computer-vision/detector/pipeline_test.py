@@ -45,13 +45,20 @@ def _pipeline(tmp_path, monkeypatch) -> tuple[Pipeline, _FakeSession]:
     rng = np.random.default_rng(0)
     p._frame = rng.integers(40, 200, (480, 640, 3), dtype=np.uint8)  # passes the quality gate
     p._camera_opened = True
+    p._frame_seq = 1
     return p, session
+
+
+def _next_frame(p: Pipeline) -> None:
+    """A new camera picture arrived (same pixels; the detector only runs on new ones)."""
+    p._frame_seq += 1
 
 
 def test_live_results_are_published_for_the_map_bridge(tmp_path, monkeypatch):
     p, session = _pipeline(tmp_path, monkeypatch)
     assert p.recent_detections() == () and p.latest_detections() is None
     p._infer_once()
+    _next_frame(p)
     p._infer_once()
     results = p.recent_detections()
     assert session.runs == 2  # one model run per result; the bridge adds none
@@ -68,12 +75,42 @@ def test_only_recent_live_results_are_kept_and_a_new_camera_clears_them(tmp_path
     p, _session = _pipeline(tmp_path, monkeypatch)
     for _ in range(DETECTIONS_KEPT + 3):
         p._infer_once()
+        _next_frame(p)
     results = p.recent_detections()
     assert len(results) == DETECTIONS_KEPT and results[-1].seq == DETECTIONS_KEPT + 3
     p._stop_capture = lambda: None  # no capture thread in this test
     monkeypatch.setattr(pipeline_mod.threading, "Thread", _NoThread)
     p._restart_capture()
     assert p.recent_detections() == ()
+
+
+def test_the_same_camera_frame_is_never_run_twice(tmp_path, monkeypatch):
+    """A stalled stream leaves the same picture in place; it must not count as new sightings."""
+    p, session = _pipeline(tmp_path, monkeypatch)
+    for _ in range(4):
+        p._infer_once()
+    assert session.runs == 1
+    _next_frame(p)
+    p._infer_once()
+    assert session.runs == 2
+
+
+def test_weak_boxes_reach_the_tracker_but_not_the_map_bridge(tmp_path, monkeypatch):
+    """The 0.3 bollard is under the live floor: it may continue a track, never be mapped."""
+    p, _session = _pipeline(tmp_path, monkeypatch)
+    seen = {}
+    original = p._tracker.update
+
+    def spy(boxes, now, shift=(0.0, 0.0), low=()):
+        seen["boxes"], seen["low"] = boxes, list(low)
+        return original(boxes, now, shift=shift, low=low)
+
+    p._tracker.update = spy
+    p._infer_once()
+    assert sorted(b.class_name for b in seen["boxes"]) == ["person", "pole"]
+    # The "bollard" prompt means class "pole"; it is the only weak box (score 0.3).
+    assert [(b.class_name, b.confidence) for b in seen["low"]] == [("pole", 0.3)]
+    assert all(b.confidence >= 0.45 for b in p.latest_detections().boxes)
 
 
 class _NoThread:

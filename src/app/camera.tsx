@@ -10,8 +10,8 @@ export default function CameraScreen() {
   const [status, setStatus] = useState('Connected');
   const [aimResult, setAimResult] = useState<string | null>(null);
   const [sharingEnabled, setSharingEnabled] = useState(false);
-  // Live warnings worked out on this phone instead of the laptop (testing; needs a development
-  // build with the model inside, otherwise the session quietly keeps using the laptop).
+  // Live warnings worked out on this phone (default) or on the laptop test bench. Without the
+  // models in this build the session quietly uses the laptop.
   const [onPhone, setOnPhone] = useState(false);
   useEffect(() => {
     void getLiveDetectorSource().then((source) => setOnPhone(source === 'phone'));
@@ -22,7 +22,7 @@ export default function CameraScreen() {
     setOnPhone(next);
     void setLiveDetectorSource(next ? 'phone' : 'laptop');
     AccessibilityInfo.announceForAccessibility(
-      next ? 'Warnings from this phone. Test only.' : 'Warnings from the laptop.',
+      next ? 'Warnings from this phone.' : 'Warnings from the laptop.',
     );
   };
 
@@ -133,13 +133,13 @@ export default function CameraScreen() {
             Find obstacles on{'\n'}this phone
           </Text>
           <Text allowFontScaling style={styles.sharingCaption}>
-            Test only. Off uses the laptop.
+            Off uses the laptop.
           </Text>
         </View>
         <Pressable
           accessibilityRole="switch"
           accessibilityLabel="Find obstacles on this phone"
-          accessibilityHint="Test only. Live warnings come from this phone instead of the laptop."
+          accessibilityHint="Live warnings come from this phone. Off uses the laptop instead."
           accessibilityState={{ checked: onPhone }}
           onPress={toggleOnPhone}
           style={({ pressed }) => [styles.switchTrack, onPhone && styles.switchTrackOn, pressed && styles.pressed]}>

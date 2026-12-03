@@ -31,8 +31,8 @@ export function deliverLiveCue(cue: LiveCue): void {
 }
 
 /**
- * Speaks the collar camera's live obstacle warnings ("Chair ahead. Pass on the right.",
- * "Obstacle at head height.") while `enabled`, by polling the laptop viewer. Needs no GPS,
+ * Speaks the collar camera's live obstacle warnings ("Chair ahead. Keep right.",
+ * "High obstacle ahead.") while `enabled`, by polling the laptop viewer. Needs no GPS,
  * so it works indoors. While `crossing`, only an approaching vehicle or a drop is spoken.
  * Urgent warnings interrupt other speech and buzz hard; the rest buzz lightly.
  */

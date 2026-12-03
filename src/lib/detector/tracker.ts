@@ -6,6 +6,14 @@
  * height grew by `APPROACH_GROWTH` over roughly the last second; seconds-to-contact comes
  * from that growth rate.
  *
+ * Two things keep a track through a walk (checked on two outdoor walks on 2026-12-02:
+ * detections inside a confirmed track rose from 0.12 to 0.63 for static obstacles and from
+ * 0.18 to 0.48 for people and vehicles):
+ * - `shift`: how far the whole picture moved since the last frame (`motion.ts`). Tracks are
+ *   moved by it before matching, so a thin box still overlaps its next sighting.
+ * - `low`: boxes scoring `LOW_CONFIDENCE_MIN` up to the live floor. They may continue a track
+ *   a full-score box started, never start one, so a flickering score does not reset the count.
+ *
  * Pure logic (no React Native imports) so it runs under `node --test`.
  */
 
@@ -20,6 +28,8 @@ export const APPROACH_MIN_SPAN = 0.4;
 export const APPROACH_GROWTH = 1.15;
 export const HISTORY_SECONDS = 2.0;
 export const SMOOTH_SAMPLES = 3;
+/** Decode floor for boxes that may only continue a track (the live floor is `CONFIDENCE_MIN`). */
+export const LOW_CONFIDENCE_MIN = 0.2;
 
 export type TrackView = {
   trackId: number;
@@ -49,32 +59,23 @@ export class Tracker {
     this.tracks = [];
   }
 
-  update(boxes: Box[], now: number): TrackView[] {
+  /**
+   * `boxes`: this frame's full-score boxes. `shift`: [dx, dy] pixels the picture moved since
+   * the last update. `low`: weaker boxes that may only continue a track.
+   */
+  update(boxes: Box[], now: number, shift: readonly [number, number] = [0, 0], low: readonly Box[] = []): TrackView[] {
     this.tracks = this.tracks.filter((t) => now - t.lastSeen <= EXPIRE_SECONDS);
-
-    const pairs: [number, number, number][] = [];
-    this.tracks.forEach((track, ti) => {
-      boxes.forEach((box, bi) => {
-        if (box.className !== track.box.className) return;
-        const overlap = iou(track.box, box);
-        if (overlap >= MATCH_IOU) pairs.push([overlap, ti, bi]);
-      });
-    });
-    // Python sorts the (overlap, ti, bi) tuples descending.
-    pairs.sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]);
+    const [dx, dy] = shift;
+    if (dx || dy) {
+      for (const track of this.tracks) {
+        const b = track.box;
+        track.box = { ...b, x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy };
+      }
+    }
 
     const usedTracks = new Set<number>();
-    const usedBoxes = new Set<number>();
-    for (const [, ti, bi] of pairs) {
-      if (usedTracks.has(ti) || usedBoxes.has(bi)) continue;
-      usedTracks.add(ti);
-      usedBoxes.add(bi);
-      const track = this.tracks[ti];
-      track.box = boxes[bi];
-      track.hits += 1;
-      track.lastSeen = now;
-      track.history.push([now, height(boxes[bi])]);
-    }
+    const usedBoxes = this.match(boxes, now, usedTracks);
+    this.match(low, now, usedTracks);
 
     boxes.forEach((box, bi) => {
       if (usedBoxes.has(bi)) return;
@@ -96,6 +97,37 @@ export class Tracker {
       });
     }
     return views;
+  }
+
+  /**
+   * Match `boxes` to tracks not in `usedTracks` (best overlap first); update the matched
+   * tracks and return the indices of the boxes used.
+   */
+  private match(boxes: readonly Box[], now: number, usedTracks: Set<number>): Set<number> {
+    const pairs: [number, number, number][] = [];
+    this.tracks.forEach((track, ti) => {
+      if (usedTracks.has(ti)) return;
+      boxes.forEach((box, bi) => {
+        if (box.className !== track.box.className) return;
+        const overlap = iou(track.box, box);
+        if (overlap >= MATCH_IOU) pairs.push([overlap, ti, bi]);
+      });
+    });
+    // Python sorts the (overlap, ti, bi) tuples descending.
+    pairs.sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]);
+
+    const usedBoxes = new Set<number>();
+    for (const [, ti, bi] of pairs) {
+      if (usedTracks.has(ti) || usedBoxes.has(bi)) continue;
+      usedTracks.add(ti);
+      usedBoxes.add(bi);
+      const track = this.tracks[ti];
+      track.box = boxes[bi];
+      track.hits += 1;
+      track.lastSeen = now;
+      track.history.push([now, height(boxes[bi])]);
+    }
+    return usedBoxes;
   }
 }
 

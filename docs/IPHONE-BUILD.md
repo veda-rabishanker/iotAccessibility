@@ -19,7 +19,7 @@ Time: about an hour the first time, mostly Xcode and CocoaPods installing. After
 - A **free Apple ID** is enough. A paid Developer account isn't needed to install on your own phone (see section 6 for the limits).
 - From a teammate, sent privately (never commit these):
   - **`.env.local`**, the Supabase URL and key for the map. Without it the app still builds, but map features stay off.
-  - **The model files `yoloe26n_walk.onnx` and `yoloe26n_walk.json`.** They aren't in git. You can also export them yourself (step 3b).
+  - **The model files `yoloe26n_walk.onnx`, `yoloe26n_walk.json` and `depth_phone.onnx`** (about 110 MB together). They aren't in git. You can also export them yourself (step 3b). Without `depth_phone.onnx` the app still works, but only warns about things the detector can name.
 
 ## 2. Prepare the iPhone
 
@@ -43,6 +43,7 @@ Put the two model files here:
 ```
 computer-vision/detector/weights/yoloe26n_walk.onnx
 computer-vision/detector/weights/yoloe26n_walk.json
+computer-vision/detector/weights/depth_phone.onnx
 ```
 
 Create the `weights` folder if it doesn't exist. **The `.json` must list 22 prompts.** An older 18-prompt export makes the app ignore the model and fall back to the laptop. Exports from 2026-12-02 onwards have 22.
@@ -57,10 +58,11 @@ python3 -m venv tools/.venv-export
 tools/.venv-export/bin/python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 tools/.venv-export/bin/python -m pip install -r tools/requirements-export.txt
 tools/.venv-export/bin/python tools/export_models.py --only walk
+tools/.venv-export/bin/python tools/export_depth.py
 cd ..
 ```
 
-It should end with `yoloe26n_walk.onnx: output [1, 26, 8400] ok` and `done`.
+The first export should end with `yoloe26n_walk.onnx: output [1, 26, 8400] ok` and `done`. The second downloads Depth Anything V2 Small from Hugging Face and writes `depth_phone.onnx` (97 MB), after checking it matches the original model.
 
 ## 4. Generate the iOS project
 
@@ -101,12 +103,27 @@ This is a **debug build**. It loads its JavaScript from the Mac (Metro, which `r
 
 ## 7. Try live detection on the phone
 
-**Quickest check: Camera → Detection preview.** It shows the frame the phone's detector last looked at, with boxes and labels (orange = moving, green = still) like the laptop viewer, the warning it chose ("Warning: …" or "Quiet: …"), Core ML or CPU, and the ms per frame. It speaks warnings too. No session or route is needed, and the switch below doesn't have to be on. Stop the laptop viewer first. The video updates only as fast as the detector runs, at most 8 times a second.
+**Start here: Camera → Detection preview** (the "Detection test" screen). No session or route is needed. Stop the laptop viewer first. The video updates only as fast as the detector runs, at most 8 times a second.
+
+What it shows:
+- **Top lines:** Core ML or CPU for the detector and for depth; frames per second; ms for preparing the picture, the detector and depth; and "frame to decision" (how old a frame is when its warning is decided).
+- **The picture:** each tracked object with its number, name, score and hits (`2/3` until confirmed). **Red with "approaching 2.1s"** means the policy sees it coming, with the seconds until it reaches you. Orange = person or vehicle, green = still object, dashed white = a weak box that can only keep a track alive.
+- **Overlay** (switch): the depth map (bright = near) and the walking corridor: the two vertical lines are its sides, and the three horizontal lines split it into head height, path and ground.
+- **Card under the picture:** the warning chosen this frame ("Warning: …" or "Quiet: …"), what is approaching, what depth sees ("maybe" until it has seen it 3 passes in a row), and how far the camera moved.
+- **Switches:** Speak (off still logs warnings), Depth, Overlay. **Test alert** speaks and buzzes a sample urgent warning.
+- **Spoken warnings:** the last 8, with times; urgent ones in red.
+
+**The demo check, with a helper:**
+1. Wear the collar camera, open Detection test, Speak on.
+2. Have the helper start about 8 m away and walk straight at you at a normal pace. Expected: their box turns red with "approaching" and you hear "Person approaching." plus a strong buzz while they are still about 2-3 m away.
+3. Have them walk past you sideways instead. Expected: no "approaching" (maybe "Person left. Keep right." if they are in your path).
+4. Stand facing a chair, bin or box in the middle of your path with nothing else around. Expected: "Chair ahead. Keep right." for named things, "Obstacle ahead." from depth for anything else, once (it is not repeated while you stand still).
+5. Walk the demo route once with Speak on, and write down every wrong or missing warning with its time from the log.
 
 To try it during a real session:
 
 1. Start the collar camera and connect it the usual way (the setup page or hotspot, see `docs/HANDOFF.md`). **Stop the laptop viewer** if it's reading the camera, because the camera serves one viewer at a time.
-2. In Strider, open **Camera** and turn on **"Find obstacles on this phone"**.
+2. In Strider, open **Camera** and check **"Find obstacles on this phone"** is on (it is by default; off uses the laptop).
 3. Start a session. The helper line on the session screen should say:
 
    `Camera warnings (this phone, Core ML): on. A + B ms per frame.`
@@ -124,7 +141,8 @@ To try it during a real session:
 - Any crash. In Xcode, Window → Devices and Simulators → your phone → Open Console, or the Metro terminal.
 
 **What phone mode doesn't do yet:**
-- It doesn't run the depth model, so there are no stairs, curb or head-height warnings.
+- Depth thresholds come from indoor and dataset tests, not your route; expect to tune them (section 6 of `docs/HANDOFF.md`).
+- Glass doors and mirrors look like open space to depth.
 - It doesn't upload obstacles to the community map; that still needs laptop mode.
 - It doesn't work on Android.
 

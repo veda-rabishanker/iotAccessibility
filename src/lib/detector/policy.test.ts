@@ -58,7 +58,7 @@ test('person only in the top half is clear', () => {
 
 test('person on the left, right empty', () => {
   const [cue] = call([LEFT_PERSON], 0);
-  assert.equal(cue.speech, 'Person on the left. Pass on the right.');
+  assert.equal(cue.speech, 'Person left. Keep right.');
   assert.equal(cue.reason, 'pass');
   assert.equal(cue.kind, 'obstacle');
   assert.equal(cue.side, 'left');
@@ -67,20 +67,20 @@ test('person on the left, right empty', () => {
 
 test('person on the right, left empty', () => {
   const [cue] = call([RIGHT_PERSON], 0);
-  assert.equal(cue.speech, 'Person on the right. Pass on the left.');
+  assert.equal(cue.speech, 'Person right. Keep left.');
   assert.equal(cue.side, 'right');
 });
 
 test('centre person, vehicle on the right', () => {
   const [cue] = call([CENTER_PERSON, RIGHT_VEHICLE], 0);
-  assert.equal(cue.speech, 'Person ahead. Pass on the left.');
+  assert.equal(cue.speech, 'Person ahead. Keep left.');
   assert.equal(cue.side, 'center');
   assert.equal(cue.className, 'person');
 });
 
 test('centre vehicle beats a person on the left', () => {
   const [cue] = call([CENTER_VEHICLE, LEFT_PERSON], 0);
-  assert.equal(cue.speech, 'Vehicle ahead. Pass on the right.');
+  assert.equal(cue.speech, 'Vehicle ahead. Keep right.');
   assert.equal(cue.className, 'vehicle');
 });
 
@@ -93,13 +93,13 @@ test('all three thirds: path blocked', () => {
 
 test('bag alone in the centre', () => {
   const [cue] = call([CENTER_BAG], 0);
-  assert.equal(cue.speech, 'Bag ahead. Pass on the right.');
+  assert.equal(cue.speech, 'Bag ahead. Keep right.');
   assert.equal(cue.className, 'bag');
 });
 
 test('bag beside a person: the person wins', () => {
   const [cue] = call([CENTER_BAG, LEFT_PERSON], 0);
-  assert.equal(cue.speech, 'Person on the left. Pass on the right.');
+  assert.equal(cue.speech, 'Person left. Keep right.');
 });
 
 test('unconfirmed near track is pending', () => {
@@ -127,7 +127,7 @@ test('one second after a spoken cue is holding; five seconds after speaks again'
 test('approaching mover beats a static obstacle', () => {
   const farBike = box('bike', 3, 60, 150, 140, 260);
   const [cue] = call([CENTER_PERSON, track(farBike, 3, true, 2.0)], 0);
-  assert.equal(cue.speech, 'Bike approaching on the left.');
+  assert.equal(cue.speech, 'Bike approaching, left.');
   assert.equal(cue.reason, 'approaching');
   assert.equal(cue.distance, 'near');
 });
@@ -138,7 +138,7 @@ test('approaching too slowly is not cued as approaching', () => {
 
 test('head-height depth beats a near named obstacle', () => {
   const [cue] = call([LEFT_PERSON], 0, INITIAL_POLICY_STATE, { depth: { kind: 'head', strength: 0.7 } });
-  assert.equal(cue.speech, 'Obstacle at head height.');
+  assert.equal(cue.speech, 'High obstacle ahead.');
   assert.equal(cue.source, 'depth');
   assert.equal(cue.className, null);
   assert.equal(cue.distance, 'very near');
@@ -161,7 +161,7 @@ test('very near unnamed path beats near head height', () => {
   assert.equal(call([], 0, INITIAL_POLICY_STATE, { depth: { kind: 'path', strength: 0.8 } })[0].speech, 'Obstacle ahead.');
   assert.equal(
     call([], 0, INITIAL_POLICY_STATE, { depth: { kind: 'head', strength: 0.4 } })[0].speech,
-    'Obstacle at head height.',
+    'High obstacle ahead.',
   );
 });
 
@@ -179,7 +179,7 @@ test('a still camera hears a depth cue once', () => {
   [cue, state] = call([], 60, state, { depth: head, still: true });
   assert.equal(cue.kind, 'quiet');
   [cue] = call([], 61, state, { depth: head, still: false });
-  assert.equal(cue.speech, 'Obstacle at head height.');
+  assert.equal(cue.speech, 'High obstacle ahead.');
 });
 
 test('a still camera still hears a new kind of depth cue', () => {

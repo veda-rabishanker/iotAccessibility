@@ -139,10 +139,9 @@ def _choose(
         track = min(movers, key=lambda t: t.seconds_to_contact)
         side = _box_side(track.box, width)
         name = _spoken(track.box.class_name)
-        where = "ahead" if side == "center" else f"on the {side}"
         return Cue(
             kind="obstacle",
-            speech=f"{name} approaching {where}.",
+            speech=f"{name} approaching." if side == "center" else f"{name} approaching, {side}.",
             reason="approaching",
             side=side,
             class_name=track.box.class_name,
@@ -181,7 +180,7 @@ def _choose(
 
 
 _DEPTH_SPEECH = {
-    "head": "Obstacle at head height.",
+    "head": "High obstacle ahead.",
     "drop": "Drop ahead. Stop.",
     "path": "Obstacle ahead.",
 }
@@ -265,15 +264,15 @@ def _line_for(subject: Box, side: str, occupied: dict[str, bool]) -> tuple[str, 
     if side == "left":
         if occupied["right"]:
             return "Path blocked.", "blocked"
-        return f"{name} on the left. Pass on the right.", "pass"
+        return f"{name} left. Keep right.", "pass"
     if side == "right":
         if occupied["left"]:
             return "Path blocked.", "blocked"
-        return f"{name} on the right. Pass on the left.", "pass"
+        return f"{name} right. Keep left.", "pass"
     if occupied["left"] and occupied["right"]:
         return "Path blocked.", "blocked"
     if occupied["left"]:
-        return f"{name} ahead. Pass on the right.", "pass"
+        return f"{name} ahead. Keep right.", "pass"
     if occupied["right"]:
-        return f"{name} ahead. Pass on the left.", "pass"
-    return f"{name} ahead. Pass on the right.", "pass"
+        return f"{name} ahead. Keep left.", "pass"
+    return f"{name} ahead. Keep right.", "pass"

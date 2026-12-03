@@ -2,8 +2,10 @@
 
 Threads:
 - capture: keeps only the newest frame (laptop webcam or ESP32 MJPEG URL).
-- detector (8 Hz): quality gate -> YOLO26n or YOLOE -> tracker -> policy -> cue. Each
-  result's boxes are also kept (``recent_detections``) for the map bridge.
+- detector (8 Hz, each camera frame at most once): quality gate -> YOLO26n or YOLOE ->
+  tracker (moved by the camera's own shift, ``motion.py``; weak boxes only continue tracks)
+  -> policy -> cue. Each result's full-score boxes are also kept (``recent_detections``) for
+  the map bridge.
 - depth (~4 Hz): Depth Anything V2 Small -> corridor finding, read by the detector loop.
 
 Nothing here raises on a missing camera or missing weights; the cue says why it is quiet.
@@ -32,20 +34,21 @@ from eval_log import EvalLog
 from ort_session import cpu_session
 from failure_reason import quiet_failure_reason
 from hold_memory import apply_hold_memory
+from motion import THUMB, estimate_shift, prepare
 from policy import Box, Cue, PolicyState, decide, quiet
 from quality import frame_is_usable
-from tracker import Tracker
+from tracker import LOW_CONFIDENCE_MIN, Tracker
 from vocab import COCO, WALK, Vocabulary, prompts_match
 from webcam import open_webcam
-from yolo import Detections, letterbox, predictions_to_boxes
+from yolo import CONFIDENCE_MIN, Detections, letterbox, predictions_to_boxes
 
 WEIGHTS = _DETECTOR_DIR / "weights"
 INFER_PERIOD = 0.125
 DEPTH_PERIOD = 0.25
 DEPTH_STALE_SECONDS = 0.8
-# "The camera hasn't moved": mean absolute difference of 40x30 grey thumbnails (0-255) below
-# this since the last depth cue. JPEG noise on a still ESP32 view is ~1; a step is >>10.
-STILL_SIZE = (40, 30)
+# "The camera hasn't moved": mean absolute difference of the 64x48 grey thumbnails
+# (motion.THUMB, 0-255) below this since the last depth cue. JPEG noise on a still ESP32 view
+# is ~1; a step is >>10.
 STILL_DIFF = 6.0
 STALL_FAILED_READS = 8
 MODES = ("general", "crosswalk", "depth")
@@ -161,6 +164,8 @@ class Pipeline:
         self._threads: list[threading.Thread] = []
         self._policy_state = PolicyState()
         self._still_ref: np.ndarray | None = None
+        self._motion_ref: np.ndarray | None = None  # previous frame's thumbnail (motion.prepare)
+        self._last_seq = 0  # the camera frame the detector last ran on
         self._tracker = Tracker()
         self._boxes: list[Box] = []
         # Recent live results, shared with the map bridge (it runs no model of its own).
@@ -214,6 +219,7 @@ class Pipeline:
             self._tracker.reset()
             self._policy_state = PolicyState()
             self._still_ref = None
+            self._motion_ref = None
         return True
 
     def detectors(self) -> list[dict]:
@@ -300,6 +306,7 @@ class Pipeline:
             self._tracker.reset()
             self._policy_state = PolicyState()
             self._still_ref = None
+            self._motion_ref = None
             self._depth_finding = None
             self._depth_map = None
             self._detections.clear()
@@ -439,10 +446,16 @@ class Pipeline:
     def _infer_once(self) -> None:
         with self._lock:
             frame = None if self._frame is None else self._frame.copy()
+            seq = self._frame_seq
             spec = DETECTORS[self._detector]
         if frame is None:
             self._publish(quiet("camera-missing"), 0, None, [])
             return
+        if seq == self._last_seq:
+            # No new picture since the last pass (the stream stalled): running again would
+            # count one picture as several sightings. Keep the current cue.
+            return
+        self._last_seq = seq
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         if not frame_is_usable(gray):
             self._publish(quiet("unsteady"), 0, frame, [])
@@ -458,12 +471,20 @@ class Pipeline:
         rgb = cv2.cvtColor(boxed.image, cv2.COLOR_BGR2RGB)
         tensor = (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
         output = session.run(None, {session.get_inputs()[0].name: tensor})[0]
-        boxes = predictions_to_boxes(output, boxed, spec.vocab)
+        decoded = predictions_to_boxes(output, boxed, spec.vocab, min_confidence=LOW_CONFIDENCE_MIN)
+        boxes = [b for b in decoded if b.confidence >= CONFIDENCE_MIN]
+        low = [b for b in decoded if b.confidence < CONFIDENCE_MIN]
         inference_ms = int(round((time.monotonic() - t0) * 1000))
+
+        motion = prepare(thumb)
+        shift = (0.0, 0.0)
+        if self._motion_ref is not None:
+            shift = estimate_shift(self._motion_ref, motion, (frame.shape[1], frame.shape[0]))
+        self._motion_ref = motion
 
         now = time.monotonic()
         with self._lock:
-            tracks = self._tracker.update(boxes, now)
+            tracks = self._tracker.update(boxes, now, shift=shift, low=low)
             depth = self._depth_finding if now - self._depth_time <= DEPTH_STALE_SECONDS else None
             still = self._still_ref is not None and _view_diff(thumb, self._still_ref) < STILL_DIFF
             cue, self._policy_state = decide(
@@ -513,7 +534,7 @@ class Pipeline:
 
 
 def _thumbnail(gray: np.ndarray) -> np.ndarray:
-    return cv2.resize(gray, STILL_SIZE, interpolation=cv2.INTER_AREA).astype(np.float32)
+    return cv2.resize(gray, THUMB, interpolation=cv2.INTER_AREA).astype(np.float32)
 
 
 def _view_diff(a: np.ndarray, b: np.ndarray) -> float:

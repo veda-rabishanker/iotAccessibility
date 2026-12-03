@@ -3,12 +3,23 @@
 Pure Python. A track is confirmed after ``CONFIRM_HITS`` matches. A track is
 approaching when its box height grew by ``APPROACH_GROWTH`` over roughly the
 last second; seconds-to-contact comes from that growth rate.
+
+Two things keep a track through a walk (both from published trackers, checked on two
+outdoor walks on 2026-12-02: detections inside a confirmed track rose from 0.12 to 0.63 for
+static obstacles and from 0.18 to 0.48 for people and vehicles):
+- ``shift``: how far the whole picture moved since the last frame (``motion.py``; the
+  walker's chest turns and bounces). Tracks are moved by it before matching, so a thin box
+  still overlaps its next sighting (BoT-SORT's camera-motion compensation).
+- ``low``: boxes scoring ``LOW_CONFIDENCE_MIN`` up to the live floor. They may continue a
+  track a full-score box started, never start one (ByteTrack), so a flickering score does
+  not reset the count.
 """
 
 from __future__ import annotations
 
 import statistics
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Sequence
 
 from policy import Box
 
@@ -20,6 +31,8 @@ APPROACH_MIN_SPAN = 0.4
 APPROACH_GROWTH = 1.15
 HISTORY_SECONDS = 2.0
 SMOOTH_SAMPLES = 3
+# Decode floor for boxes that may only continue a track (the live floor is yolo.CONFIDENCE_MIN).
+LOW_CONFIDENCE_MIN = 0.2
 
 
 @dataclass(frozen=True)
@@ -52,31 +65,25 @@ class Tracker:
     def reset(self) -> None:
         self._tracks = []
 
-    def update(self, boxes: list[Box], now: float) -> list[TrackView]:
+    def update(
+        self,
+        boxes: list[Box],
+        now: float,
+        shift: tuple[float, float] = (0.0, 0.0),
+        low: Sequence[Box] = (),
+    ) -> list[TrackView]:
+        """``boxes``: this frame's full-score boxes. ``shift``: (dx, dy) pixels the picture
+        moved since the last update. ``low``: weaker boxes that may only continue a track."""
         self._tracks = [t for t in self._tracks if now - t.last_seen <= EXPIRE_SECONDS]
-
-        pairs: list[tuple[float, int, int]] = []
-        for ti, track in enumerate(self._tracks):
-            for bi, box in enumerate(boxes):
-                if box.class_name != track.box.class_name:
-                    continue
-                overlap = iou(track.box, box)
-                if overlap >= MATCH_IOU:
-                    pairs.append((overlap, ti, bi))
-        pairs.sort(reverse=True)
+        dx, dy = shift
+        if dx or dy:
+            for track in self._tracks:
+                b = track.box
+                track.box = replace(b, x0=b.x0 + dx, y0=b.y0 + dy, x1=b.x1 + dx, y1=b.y1 + dy)
 
         used_tracks: set[int] = set()
-        used_boxes: set[int] = set()
-        for _overlap, ti, bi in pairs:
-            if ti in used_tracks or bi in used_boxes:
-                continue
-            used_tracks.add(ti)
-            used_boxes.add(bi)
-            track = self._tracks[ti]
-            track.box = boxes[bi]
-            track.hits += 1
-            track.last_seen = now
-            track.history.append((now, _height(boxes[bi])))
+        used_boxes = self._match(boxes, now, used_tracks)
+        self._match(list(low), now, used_tracks)
 
         for bi, box in enumerate(boxes):
             if bi in used_boxes:
@@ -108,6 +115,34 @@ class Tracker:
                 )
             )
         return views
+
+    def _match(self, boxes: list[Box], now: float, used_tracks: set[int]) -> set[int]:
+        """Match ``boxes`` to tracks not in ``used_tracks`` (best overlap first); update the
+        matched tracks and return the indices of the boxes used."""
+        pairs: list[tuple[float, int, int]] = []
+        for ti, track in enumerate(self._tracks):
+            if ti in used_tracks:
+                continue
+            for bi, box in enumerate(boxes):
+                if box.class_name != track.box.class_name:
+                    continue
+                overlap = iou(track.box, box)
+                if overlap >= MATCH_IOU:
+                    pairs.append((overlap, ti, bi))
+        pairs.sort(reverse=True)
+
+        used_boxes: set[int] = set()
+        for _overlap, ti, bi in pairs:
+            if ti in used_tracks or bi in used_boxes:
+                continue
+            used_tracks.add(ti)
+            used_boxes.add(bi)
+            track = self._tracks[ti]
+            track.box = boxes[bi]
+            track.hits += 1
+            track.last_seen = now
+            track.history.append((now, _height(boxes[bi])))
+        return used_boxes
 
 
 def _height(box: Box) -> float:

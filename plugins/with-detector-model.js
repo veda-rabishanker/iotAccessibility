@@ -6,8 +6,12 @@
 // missing, it only prints a warning: the app then reports "model not in this build" and the
 // session keeps using the laptop's warnings.
 //
-// Create the files first (see computer-vision/tools/export_models.py):
+// The depth model (depth_phone.onnx, Depth Anything V2 Small) is optional: copied when it is
+// there; without it the phone warns from the detector alone.
+//
+// Create the files first (see computer-vision/tools/export_models.py and export_depth.py):
 //   cd computer-vision && tools/.venv-export/bin/python tools/export_models.py --only walk
+//   cd computer-vision && tools/.venv-export/bin/python tools/export_depth.py
 // Re-run prebuild after every re-export so the app gets the new copy.
 const fs = require('fs');
 const path = require('path');
@@ -15,6 +19,7 @@ const { IOSConfig, withXcodeProject } = require('expo/config-plugins');
 
 const DEFAULT_SOURCE = 'computer-vision/detector/weights';
 const FILES = ['yoloe26n_walk.onnx', 'yoloe26n_walk.json'];
+const OPTIONAL = ['depth_phone.onnx'];
 
 const withDetectorModel = (config, props = {}) =>
   withXcodeProject(config, (cfg) => {
@@ -31,7 +36,11 @@ const withDetectorModel = (config, props = {}) =>
     const projectName = IOSConfig.XcodeUtils.getProjectName(projectRoot);
     const targetDir = path.join(cfg.modRequest.platformProjectRoot, projectName);
     fs.mkdirSync(targetDir, { recursive: true });
-    for (const name of FILES) {
+    const optional = OPTIONAL.filter((name) => fs.existsSync(path.join(sourceDir, name)));
+    if (optional.length < OPTIONAL.length) {
+      console.warn('[with-detector-model] depth_phone.onnx not found; the phone will warn without depth. Run tools/export_depth.py, then prebuild again.');
+    }
+    for (const name of [...FILES, ...optional]) {
       fs.copyFileSync(path.join(sourceDir, name), path.join(targetDir, name));
       const filepath = `${projectName}/${name}`;
       if (!cfg.modResults.hasFile(filepath)) {

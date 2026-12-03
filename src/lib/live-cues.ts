@@ -1,12 +1,12 @@
 /**
  * Live obstacle warnings from the collar camera, spoken by the phone.
  *
- * The laptop viewer runs the camera models and decides one cue at a time
- * (detector/policy.py): an approaching car or bike, then a drop, then the nearest of
- * something at head height, a named obstacle in the path ("Chair ahead. Pass on the
- * right."), or anything else in the path from depth ("Obstacle ahead."). It holds each for
- * 4 s, says a depth cue once while the camera stays still, and never says the way is
- * clear. The phone polls `GET /api/cue` a few times a second and speaks each NEW cue once.
+ * The camera models (on this phone, `detector/live-loop.ts`, or on the laptop viewer,
+ * detector/policy.py) decide one cue at a time: an approaching person, car or bike, then a
+ * drop, then the nearest of something at head height, a named obstacle in the path ("Chair
+ * ahead. Keep right."), or anything else in the path from depth ("Obstacle ahead."). Each is
+ * held for 4 s, a depth cue is said once while the camera stays still, and the way is never
+ * said to be clear. Laptop cues come from polling `GET /api/cue`; each NEW cue is spoken once.
  *
  * Fewer alerts is better (extra alerts slowed walkers without fewer collisions, "The Cost
  * of Knowing" 2022), so the phone also drops: stale cues (laptop fell behind), a repeat of

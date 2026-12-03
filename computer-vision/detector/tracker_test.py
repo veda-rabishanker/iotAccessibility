@@ -66,3 +66,52 @@ def test_jittery_box_of_a_still_person_is_not_approaching():
     for step, h in enumerate(heights):
         views = tracker.update([_person(100, 400 - h, 200, 400)], step * 0.125)
     assert views[0].approaching is False
+
+
+def _pole(x0: float, confidence: float = 0.6) -> Box:
+    return Box("pole", 2, confidence, x0, 150, x0 + 12, 450, mover=False)
+
+
+def test_camera_turn_breaks_a_thin_box_without_the_shift():
+    """A 12 px pole; the walker's chest turns 20 px between frames. No overlap at all."""
+    tracker = Tracker()
+    for step in range(4):
+        views = tracker.update([_pole(300 + 20 * step)], step * 0.125)
+    assert views[0].hits == 1
+
+
+def test_camera_shift_keeps_a_thin_box_on_its_track():
+    tracker = Tracker()
+    for step in range(4):
+        views = tracker.update([_pole(300 + 20 * step)], step * 0.125, shift=(20.0 if step else 0.0, 0.0))
+    assert views[0].hits == 4 and views[0].confirmed
+
+
+def test_a_track_unseen_for_a_frame_still_follows_the_camera():
+    tracker = Tracker()
+    tracker.update([_pole(300)], 0.0)
+    tracker.update([], 0.125, shift=(20.0, 0.0))
+    views = tracker.update([_pole(340)], 0.25, shift=(20.0, 0.0))
+    assert views[0].hits == 2
+
+
+def test_low_score_box_continues_a_track():
+    tracker = Tracker()
+    tracker.update([_pole(300, 0.6)], 0.0)
+    tracker.update([], 0.125, low=[_pole(300, 0.25)])
+    views = tracker.update([], 0.25, low=[_pole(300, 0.3)])
+    assert len(views) == 1 and views[0].hits == 3 and views[0].confirmed
+
+
+def test_low_score_box_never_starts_a_track():
+    tracker = Tracker()
+    for step in range(5):
+        views = tracker.update([], step * 0.125, low=[_pole(300, 0.3)])
+    assert views == []
+
+
+def test_full_score_box_wins_over_a_low_one_for_the_same_track():
+    tracker = Tracker()
+    tracker.update([_pole(300, 0.6)], 0.0)
+    views = tracker.update([_pole(302, 0.7)], 0.125, low=[_pole(300, 0.25)])
+    assert len(views) == 1 and views[0].box.confidence == 0.7

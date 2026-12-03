@@ -134,10 +134,10 @@ export default function SessionScreen() {
   const warnings = useRouteWarnings(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
   // Spoken directions: the phone is in a pocket, so the route is told, not shown.
   const turns = useTurnGuide(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
-  // Live camera warnings ("Chair ahead. Pass on the right."); no GPS needed. From the laptop
-  // by default; from this phone's own detector when chosen in Camera settings (falls back to
-  // the laptop when this build cannot run it).
-  const [detectorSource, setDetectorSource] = useState<LiveDetectorSource>('laptop');
+  // Live camera warnings ("Chair ahead. Keep right."); no GPS needed. From this phone's own
+  // detector by default; from the laptop when chosen in Camera settings, or when this build
+  // cannot run the models.
+  const [detectorSource, setDetectorSource] = useState<LiveDetectorSource>('phone');
   useEffect(() => {
     void getLiveDetectorSource().then(setDetectorSource);
   }, []);

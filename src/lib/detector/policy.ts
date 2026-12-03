@@ -114,9 +114,8 @@ function choose(tracks: TrackView[], depth: DepthFinding | null, width: number, 
     const contact = track.secondsToContact as number;
     const side = boxSide(track.box, width);
     const name = spoken(track.box.className);
-    const where = side === 'center' ? 'ahead' : `on the ${side}`;
     return obstacle({
-      speech: `${name} approaching ${where}.`,
+      speech: side === 'center' ? `${name} approaching.` : `${name} approaching, ${side}.`,
       reason: 'approaching',
       side,
       className: track.box.className,
@@ -155,7 +154,7 @@ function choose(tracks: TrackView[], depth: DepthFinding | null, width: number, 
 }
 
 const DEPTH_SPEECH: Record<DepthFinding['kind'], string> = {
-  head: 'Obstacle at head height.',
+  head: 'High obstacle ahead.',
   drop: 'Drop ahead. Stop.',
   path: 'Obstacle ahead.',
 };
@@ -233,14 +232,14 @@ function lineFor(
   const name = spoken(subject.className);
   if (side === 'left') {
     if (occupied.right) return ['Path blocked.', 'blocked'];
-    return [`${name} on the left. Pass on the right.`, 'pass'];
+    return [`${name} left. Keep right.`, 'pass'];
   }
   if (side === 'right') {
     if (occupied.left) return ['Path blocked.', 'blocked'];
-    return [`${name} on the right. Pass on the left.`, 'pass'];
+    return [`${name} right. Keep left.`, 'pass'];
   }
   if (occupied.left && occupied.right) return ['Path blocked.', 'blocked'];
-  if (occupied.left) return [`${name} ahead. Pass on the right.`, 'pass'];
-  if (occupied.right) return [`${name} ahead. Pass on the left.`, 'pass'];
-  return [`${name} ahead. Pass on the right.`, 'pass'];
+  if (occupied.left) return [`${name} ahead. Keep right.`, 'pass'];
+  if (occupied.right) return [`${name} ahead. Keep left.`, 'pass'];
+  return [`${name} ahead. Keep right.`, 'pass'];
 }

@@ -76,6 +76,61 @@ test('jittery box of a still person is not approaching', () => {
 
 // ---- quality.py ----
 
+function pole(x0: number, confidence = 0.6): Box {
+  return { className: 'pole', rank: 2, confidence, x0, y0: 150, x1: x0 + 12, y1: 450, mover: false };
+}
+
+test('a camera turn breaks a thin box without the shift', () => {
+  // A 12 px pole; the walker's chest turns 20 px between frames. No overlap at all.
+  const tracker = new Tracker();
+  let views: TrackView[] = [];
+  for (let step = 0; step < 4; step++) views = tracker.update([pole(300 + 20 * step)], step * 0.125);
+  assert.equal(views[0].hits, 1);
+});
+
+test('the camera shift keeps a thin box on its track', () => {
+  const tracker = new Tracker();
+  let views: TrackView[] = [];
+  for (let step = 0; step < 4; step++) {
+    views = tracker.update([pole(300 + 20 * step)], step * 0.125, [step ? 20 : 0, 0]);
+  }
+  assert.equal(views[0].hits, 4);
+  assert.ok(isConfirmed(views[0]));
+});
+
+test('a track unseen for a frame still follows the camera', () => {
+  const tracker = new Tracker();
+  tracker.update([pole(300)], 0);
+  tracker.update([], 0.125, [20, 0]);
+  const views = tracker.update([pole(340)], 0.25, [20, 0]);
+  assert.equal(views[0].hits, 2);
+});
+
+test('a low-score box continues a track', () => {
+  const tracker = new Tracker();
+  tracker.update([pole(300, 0.6)], 0);
+  tracker.update([], 0.125, [0, 0], [pole(300, 0.25)]);
+  const views = tracker.update([], 0.25, [0, 0], [pole(300, 0.3)]);
+  assert.equal(views.length, 1);
+  assert.equal(views[0].hits, 3);
+  assert.ok(isConfirmed(views[0]));
+});
+
+test('a low-score box never starts a track', () => {
+  const tracker = new Tracker();
+  let views: TrackView[] = [];
+  for (let step = 0; step < 5; step++) views = tracker.update([], step * 0.125, [0, 0], [pole(300, 0.3)]);
+  assert.deepEqual(views, []);
+});
+
+test('a full-score box wins over a low one for the same track', () => {
+  const tracker = new Tracker();
+  tracker.update([pole(300, 0.6)], 0);
+  const views = tracker.update([pole(302, 0.7)], 0.125, [0, 0], [pole(300, 0.25)]);
+  assert.equal(views.length, 1);
+  assert.equal(views[0].box.confidence, 0.7);
+});
+
 test('black, white and flat frames are not usable; a textured mid-grey one is', () => {
   assert.equal(frameIsUsable(new Uint8Array(100)), false);
   assert.equal(frameIsUsable(new Uint8Array(100).fill(255)), false);
@@ -89,7 +144,7 @@ test('black, white and flat frames are not usable; a textured mid-grey one is', 
 function cue(over: Partial<Cue>): Cue {
   return { ...quiet(''), ...over };
 }
-const PASS = cue({ kind: 'obstacle', speech: 'Person on the left. Pass on the right.', reason: 'pass', side: 'left', className: 'person' });
+const PASS = cue({ kind: 'obstacle', speech: 'Person left. Keep right.', reason: 'pass', side: 'left', className: 'person' });
 const BLOCKED = cue({ kind: 'obstacle', speech: 'Path blocked.', reason: 'blocked', side: 'center', className: 'person' });
 const HOLD = cue({ reason: 'holding', side: 'left', className: 'person' });
 

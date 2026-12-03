@@ -9,7 +9,7 @@ import { isUrgent, LiveCueSpeaker, parseLiveCue } from './live-cues.ts';
 function reply(over: Record<string, unknown> = {}) {
   return {
     kind: 'obstacle',
-    speech: 'Chair ahead. Pass on the right.',
+    speech: 'Chair ahead. Keep right.',
     reason: 'pass',
     side: 'center',
     class_name: 'chair',
@@ -22,7 +22,7 @@ function reply(over: Record<string, unknown> = {}) {
 
 test('parses a spoken cue, ignores quiet and holding ones', () => {
   const cue = parseLiveCue(reply());
-  assert.equal(cue?.speech, 'Chair ahead. Pass on the right.');
+  assert.equal(cue?.speech, 'Chair ahead. Keep right.');
   assert.ok(cue && Math.abs(cue.ageS - 0.2) < 1e-9);
   assert.equal(parseLiveCue(reply({ kind: 'quiet', reason: 'holding' })), null);
   assert.equal(parseLiveCue({ kind: 'quiet', speech: '' }), null);
@@ -46,14 +46,14 @@ test('the same warning again within 8 s is not repeated; a different one is', ()
   const s = new LiveCueSpeaker();
   assert.ok(s.next(parseLiveCue(reply()), 0, false));
   assert.equal(s.next(parseLiveCue(reply({ timestamp: 1005, now: 1005.1 })), 5, false), null);
-  assert.ok(s.next(parseLiveCue(reply({ timestamp: 1005.5, now: 1005.6, reason: 'head', speech: 'Obstacle at head height.' })), 5.5, false));
+  assert.ok(s.next(parseLiveCue(reply({ timestamp: 1005.5, now: 1005.6, reason: 'head', speech: 'High obstacle ahead.' })), 5.5, false));
   assert.ok(s.next(parseLiveCue(reply({ timestamp: 1009, now: 1009.1 })), 9, false));
 });
 
 test('mid-crossing only an approaching vehicle or a drop gets through', () => {
   const s = new LiveCueSpeaker();
   assert.equal(s.next(parseLiveCue(reply()), 0, true), null);
-  const car = parseLiveCue(reply({ timestamp: 1001, now: 1001.1, reason: 'approaching', speech: 'Car approaching on the left.', class_name: 'car', side: 'left' }));
+  const car = parseLiveCue(reply({ timestamp: 1001, now: 1001.1, reason: 'approaching', speech: 'Car approaching, left.', class_name: 'car', side: 'left' }));
   assert.ok(s.next(car, 1, true));
   assert.ok(car && isUrgent(car));
 });

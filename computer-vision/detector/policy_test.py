@@ -83,7 +83,7 @@ def test_person_only_in_top_half_is_clear():
 
 def test_person_on_left_right_empty():
     cue, _ = after_confirm([LEFT_PERSON])
-    assert cue.speech == "Person on the left. Pass on the right."
+    assert cue.speech == "Person left. Keep right."
     assert cue.reason == "pass"
     assert cue.kind == "obstacle"
     assert cue.side == "left"
@@ -92,7 +92,7 @@ def test_person_on_left_right_empty():
 
 def test_person_on_right_left_empty():
     cue, _ = after_confirm([RIGHT_PERSON])
-    assert cue.speech == "Person on the right. Pass on the left."
+    assert cue.speech == "Person right. Keep left."
     assert cue.reason == "pass"
     assert cue.kind == "obstacle"
     assert cue.side == "right"
@@ -101,7 +101,7 @@ def test_person_on_right_left_empty():
 
 def test_center_person_vehicle_on_right():
     cue, _ = after_confirm([CENTER_PERSON, RIGHT_VEHICLE])
-    assert cue.speech == "Person ahead. Pass on the left."
+    assert cue.speech == "Person ahead. Keep left."
     assert cue.reason == "pass"
     assert cue.kind == "obstacle"
     assert cue.side == "center"
@@ -110,7 +110,7 @@ def test_center_person_vehicle_on_right():
 
 def test_center_vehicle_beats_person_on_left():
     cue, _ = after_confirm([CENTER_VEHICLE, LEFT_PERSON])
-    assert cue.speech == "Vehicle ahead. Pass on the right."
+    assert cue.speech == "Vehicle ahead. Keep right."
     assert cue.reason == "pass"
     assert cue.kind == "obstacle"
     assert cue.side == "center"
@@ -127,7 +127,7 @@ def test_all_three_thirds_blocked():
 
 def test_bag_alone_in_center():
     cue, _ = after_confirm([CENTER_BAG])
-    assert cue.speech == "Bag ahead. Pass on the right."
+    assert cue.speech == "Bag ahead. Keep right."
     assert cue.reason == "pass"
     assert cue.kind == "obstacle"
     assert cue.side == "center"
@@ -136,7 +136,7 @@ def test_bag_alone_in_center():
 
 def test_bag_beside_person_person_wins():
     cue, _ = after_confirm([CENTER_BAG, LEFT_PERSON])
-    assert cue.speech == "Person on the left. Pass on the right."
+    assert cue.speech == "Person left. Keep right."
     assert cue.reason == "pass"
     assert cue.class_name == "person"
 
@@ -150,7 +150,7 @@ def test_unconfirmed_near_track_is_pending():
 
 def test_confirmed_track_speaks_with_extra_fields():
     cue, _ = after_confirm([LEFT_PERSON])
-    assert cue.speech == "Person on the left. Pass on the right."
+    assert cue.speech == "Person left. Keep right."
     assert cue.confidence == 0.9
     assert cue.distance == "very near"  # bottom of box in the last 10% of the frame
     assert cue.source == "detector"
@@ -171,7 +171,7 @@ def test_five_seconds_after_spoken_cue_speaks_again():
     boxes = [LEFT_PERSON]
     _, state = after_confirm(boxes, now=0.0)
     cue, _ = call(boxes, 5.0, state)
-    assert cue.speech == "Person on the left. Pass on the right."
+    assert cue.speech == "Person left. Keep right."
     assert cue.reason == "pass"
     assert cue.kind == "obstacle"
 
@@ -179,7 +179,7 @@ def test_five_seconds_after_spoken_cue_speaks_again():
 def test_approaching_mover_beats_static_obstacle():
     far_bike = _box("bike", 3, 60, 150, 140, 260)
     cue, _ = call([CENTER_PERSON, track(far_bike, approaching=True, contact=2.0)], 0.0)
-    assert cue.speech == "Bike approaching on the left."
+    assert cue.speech == "Bike approaching, left."
     assert cue.reason == "approaching"
     assert cue.distance == "near"
 
@@ -191,7 +191,7 @@ def test_approaching_too_slowly_is_not_cued_as_approaching():
 
 def test_head_height_depth_beats_named_obstacle():
     cue, _ = call([LEFT_PERSON], 0.0, depth=DepthFinding("head", 0.7))
-    assert cue.speech == "Obstacle at head height."
+    assert cue.speech == "High obstacle ahead."
     assert cue.source == "depth"
     assert cue.class_name is None
     assert cue.distance == "very near"
@@ -215,7 +215,7 @@ def test_very_near_unnamed_path_beats_near_head_height():
     cue, _ = call([], 0.0, depth=DepthFinding("path", 0.8))
     assert cue.speech == "Obstacle ahead."
     cue, _ = call([], 0.0, depth=DepthFinding("head", 0.4))
-    assert cue.speech == "Obstacle at head height."
+    assert cue.speech == "High obstacle ahead."
 
 
 def test_drop_beats_a_very_near_named_obstacle():
@@ -232,7 +232,7 @@ def test_still_camera_hears_a_depth_cue_once():
     assert cue.kind == "quiet"
     # The camera moves: the same warning may be said again after the hold.
     cue, _ = call([], 61.0, state, depth=DepthFinding("head", 0.7), still=False)
-    assert cue.speech == "Obstacle at head height."
+    assert cue.speech == "High obstacle ahead."
 
 
 def test_still_camera_still_hears_a_new_kind_of_depth_cue():
