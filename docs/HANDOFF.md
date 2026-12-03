@@ -1,6 +1,8 @@
 # Strider handoff (as of 2026-12-01, `main` at the commit that added this file)
 
-**Latest: [`HANDOFF-2026-12-01-research-and-fixes.md`](HANDOFF-2026-12-01-research-and-fixes.md)**: research on both features, the CPU fix behind the 0-obstacle walk, sideways-drift veer cues, crossing announcements along the route, spoken turn-by-turn directions, live camera warnings on the phone, and what's left. Before it: [`HANDOFF-2026-12-01-walk-test.md`](HANDOFF-2026-12-01-walk-test.md) (the first real walk, and the untested Wi-Fi setup-page firmware). Read both after this file.
+**Latest: [`HANDOFF-2026-12-02-indoor-and-firmware.md`](HANDOFF-2026-12-02-indoor-and-firmware.md)**: team decisions (models stay on the laptop; the wrist vibration unit replaces spoken veer cues), the indoor live-warning test and its fixes (re-export the live model after pulling), the setup-page firmware tested on hardware plus an unflashed follow-up build, CPU numbers on a 12-thread laptop.
+
+**Before that: [`HANDOFF-2026-12-01-research-and-fixes.md`](HANDOFF-2026-12-01-research-and-fixes.md)**: research on both features, the CPU fix behind the 0-obstacle walk, sideways-drift veer cues, crossing announcements along the route, spoken turn-by-turn directions, live camera warnings on the phone, and what's left. Before it: [`HANDOFF-2026-12-01-walk-test.md`](HANDOFF-2026-12-01-walk-test.md) (the first real walk, and the untested Wi-Fi setup-page firmware). Read both after this file.
 
 Read this before working on Strider. It records what exists, what is tested and what is not, the measurements behind the decisions, the hardware gotchas, and what to do next. `CLAUDE.md` (shared) has the Expo SDK 58 rules: read versioned docs before using an API, `npx expo install`, lint + typecheck before done.
 
