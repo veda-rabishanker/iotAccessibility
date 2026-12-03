@@ -18,6 +18,7 @@ Hard rules from the original design: never say the path is clear, never give dis
 ## 2. Hardware and how the pieces talk
 
 - **Collar camera:** AI-Thinker ESP32-CAM, **OV2640** sensor, 4 MB PSRAM. Firmware in `computer-vision/firmware/esp32_cam_stream/`. Joins the walker's **iPhone hotspot** (SSID/password in a gitignored `config.h`; copy `config.h.example`), or falls back to its own `Strider-CAM` hotspot (192.168.4.1, password `strider-cam`).
+- **Demo enclosure:** [Micro-USB collar case, printable STLs and fit checks](../computer-vision/hardware/collar-case/README.md). Designed for the ESP32-CAM-MB adapter and an external power bank. Physical fit and the worn stream still need a test.
 - **Phone (iPhone, Expo app):** finds the camera on the hotspot, shows the live view, runs veer detection from its own motion sensors, plans routes, talks to the Supabase map.
 - **Laptop (Python, `computer-vision/`):** runs the detection models today (YOLOE + Depth Anything) on the camera stream, plus all evaluation tools. The phone can also run the live detector itself (2026-12-02, off by default, **not yet built or tried on an iPhone**; see "Live detection on the phone" in section 6).
 - **Supabase:** project "Strider - Clip On" (ref `jsoqfbhmtjejjahkfidq`) holds the community map.
