@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { deliverLiveCue } from '@/hooks/use-live-cues';
 import { loadDetector, type DetectorRuntime } from '@/hooks/detector-runtime';
+import type { Box, Cue } from '@/lib/detector/types';
 import { FRAME_STALE_MS, LiveDetectorLoop, NewestFrame, toLiveCue, type LoopInput } from '@/lib/detector/live-loop';
 import { LiveCueSpeaker, type LiveCue } from '@/lib/live-cues';
 
@@ -16,6 +17,15 @@ type ModelState =
   | { kind: 'ready'; provider: string }
   | { kind: 'unavailable'; reason: string };
 
+/** The frame the detector last looked at, what it found there, and the cue it decided on. */
+export type DetectionPreview = {
+  frameUri: string;
+  boxes: Box[];
+  width: number;
+  height: number;
+  cue: Cue;
+};
+
 export type OnDeviceCuesStatus = {
   /** The model is loaded: mount the camera reader and pass its frames to `onFrame`. */
   ready: boolean;
@@ -25,6 +35,11 @@ export type OnDeviceCuesStatus = {
   text: string;
   last: LiveCue | null;
   onFrame: (dataUrl: string) => void;
+  /** Only with `{ preview: true }`: updated after every detector pass (up to 8 Hz). */
+  preview: DetectionPreview | null;
+  /** Smoothed per-frame times once known, and the runtime ('coreml' or 'cpu'). */
+  timing: { preMs: number; inferMs: number } | null;
+  provider: string | null;
 };
 
 /**
@@ -34,7 +49,13 @@ export type OnDeviceCuesStatus = {
  * `deliverLiveCue`): no stale cues, no repeat within 8 s, mid-crossing only approaching
  * vehicles. Only the newest camera frame is ever used, at most 8 times a second.
  */
-export function useOnDeviceCues(enabled: boolean, crossing: boolean): OnDeviceCuesStatus {
+export function useOnDeviceCues(
+  enabled: boolean,
+  crossing: boolean,
+  options: { preview?: boolean } = {},
+): OnDeviceCuesStatus {
+  const wantPreview = options.preview === true;
+  const [preview, setPreview] = useState<DetectionPreview | null>(null);
   // Result of loading the model for the current enabled period; null while loading.
   const [loaded, setLoaded] = useState<ModelState | null>(null);
   const model: ModelState = !enabled ? { kind: 'off' } : (loaded ?? { kind: 'loading' });
@@ -91,7 +112,7 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean): OnDeviceCu
     let smoothed: { preMs: number; inferMs: number } | null = null;
     let lastTimingUpdate = 0;
 
-    const publish = (input: LoopInput, frameAtMs: number) => {
+    const publish = (input: LoopInput, frameAtMs: number): Cue => {
       const nowMs = Date.now();
       const cue = loop.step(input, performance.now() / 1000, nowMs / 1000);
       const said = speaker.next(toLiveCue(cue, frameAtMs / 1000, nowMs / 1000), nowMs / 1000, crossingRef.current);
@@ -99,6 +120,7 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean): OnDeviceCu
         deliverLiveCue(said);
         setLast(said);
       }
+      return cue;
     };
 
     const tick = () => {
@@ -123,10 +145,22 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean): OnDeviceCu
           failures = 0;
           if (result.kind === 'skip') return;
           if (result.kind === 'unsteady') {
-            publish({ kind: 'unsteady' }, frame.atMs);
+            const cue = publish({ kind: 'unsteady' }, frame.atMs);
+            if (wantPreview) {
+              setPreview((prev) => ({
+                frameUri: frame.value,
+                boxes: [],
+                width: prev?.width ?? 640,
+                height: prev?.height ?? 480,
+                cue,
+              }));
+            }
             return;
           }
-          publish({ kind: 'boxes', boxes: result.boxes, width: result.width, height: result.height }, frame.atMs);
+          const cue = publish({ kind: 'boxes', boxes: result.boxes, width: result.width, height: result.height }, frame.atMs);
+          if (wantPreview) {
+            setPreview({ frameUri: frame.value, boxes: result.boxes, width: result.width, height: result.height, cue });
+          }
           const sample = { preMs: result.preMs, inferMs: result.inferMs };
           smoothed = smoothed
             ? { preMs: 0.8 * smoothed.preMs + 0.2 * sample.preMs, inferMs: 0.8 * smoothed.inferMs + 0.2 * sample.inferMs }
@@ -151,8 +185,9 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean): OnDeviceCu
       cancelled = true;
       clearInterval(interval);
       gate.clear();
+      setPreview(null);
     };
-  }, [ready]);
+  }, [ready, wantPreview]);
 
   const onFrame = useCallback((dataUrl: string) => {
     gateRef.current.put(dataUrl, Date.now());
@@ -168,5 +203,14 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean): OnDeviceCu
       text = `Camera warnings (this phone, ${model.provider === 'coreml' ? 'Core ML' : 'CPU'}): on.${speed}${last ? ` Last: ${last.speech}` : ''}`;
     }
   }
-  return { ready, fallbackToLaptop, text, last: enabled ? last : null, onFrame };
+  return {
+    ready,
+    fallbackToLaptop,
+    text,
+    last: enabled ? last : null,
+    onFrame,
+    preview: ready ? preview : null,
+    timing: ready ? timing : null,
+    provider: model.kind === 'ready' ? model.provider : null,
+  };
 }

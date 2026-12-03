@@ -101,6 +101,10 @@ This is a **debug build**. It loads its JavaScript from the Mac (Metro, which `r
 
 ## 7. Try live detection on the phone
 
+**Quickest check: Camera → Detection preview.** It shows the frame the phone's detector last looked at, with boxes and labels (orange = moving, green = still) like the laptop viewer, the warning it chose ("Warning: …" or "Quiet: …"), Core ML or CPU, and the ms per frame. It speaks warnings too. No session or route is needed, and the switch below doesn't have to be on. Stop the laptop viewer first. The video updates only as fast as the detector runs, at most 8 times a second.
+
+To try it during a real session:
+
 1. Start the collar camera and connect it the usual way (the setup page or hotspot, see `docs/HANDOFF.md`). **Stop the laptop viewer** if it's reading the camera, because the camera serves one viewer at a time.
 2. In Strider, open **Camera** and turn on **"Find obstacles on this phone"**.
 3. Start a session. The helper line on the session screen should say:

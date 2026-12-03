@@ -161,6 +161,13 @@ export default function CameraScreen() {
         style={styles.footerButton}
       />
       <ActionButton
+        label="Detection preview"
+        accessibilityHint="Shows what this phone's obstacle detector sees, with boxes. For testing with a sighted helper."
+        onPress={() => router.push('/detection-preview' as never)}
+        tone="outline"
+        style={styles.footerButton}
+      />
+      <ActionButton
         label="Your height"
         accessibilityHint="Sets how high the collar camera sits, for distances to obstacles."
         onPress={() => router.push('/height' as never)}
