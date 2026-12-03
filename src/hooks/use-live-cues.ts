@@ -16,6 +16,21 @@ export type LiveCuesStatus = {
 };
 
 /**
+ * Say a live warning and buzz: urgent ones interrupt other speech and buzz hard, the rest
+ * buzz lightly. Shared by the laptop path (below) and the on-phone detector
+ * (`use-on-device-cues.ts`), so both sound the same.
+ */
+export function deliverLiveCue(cue: LiveCue): void {
+  if (isUrgent(cue)) {
+    Speech.stop();
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+  } else {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }
+  Speech.speak(cue.speech, { rate: 1.1 });
+}
+
+/**
  * Speaks the collar camera's live obstacle warnings ("Chair ahead. Pass on the right.",
  * "Obstacle at head height.") while `enabled`, by polling the laptop viewer. Needs no GPS,
  * so it works indoors. While `crossing`, only an approaching vehicle or a drop is spoken.
@@ -45,13 +60,7 @@ export function useLiveCues(enabled: boolean, crossing: boolean): LiveCuesStatus
         if (cancelled) return;
         setConnected(true);
         if (cue) {
-          if (isUrgent(cue)) {
-            Speech.stop();
-            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-          } else {
-            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-          }
-          Speech.speak(cue.speech, { rate: 1.1 });
+          deliverLiveCue(cue);
           setLast(cue);
         }
       } catch {

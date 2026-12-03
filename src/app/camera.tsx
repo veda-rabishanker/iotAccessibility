@@ -1,14 +1,30 @@
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ActionButton, BackButton, Card, Heading, LogoMark, Screen } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
+import { getLiveDetectorSource, setLiveDetectorSource } from '@/lib/live-detector-setting';
 
 export default function CameraScreen() {
   const [status, setStatus] = useState('Connected');
   const [aimResult, setAimResult] = useState<string | null>(null);
   const [sharingEnabled, setSharingEnabled] = useState(false);
+  // Live warnings worked out on this phone instead of the laptop (testing; needs a development
+  // build with the model inside, otherwise the session quietly keeps using the laptop).
+  const [onPhone, setOnPhone] = useState(false);
+  useEffect(() => {
+    void getLiveDetectorSource().then((source) => setOnPhone(source === 'phone'));
+  }, []);
+
+  const toggleOnPhone = () => {
+    const next = !onPhone;
+    setOnPhone(next);
+    void setLiveDetectorSource(next ? 'phone' : 'laptop');
+    AccessibilityInfo.announceForAccessibility(
+      next ? 'Warnings from this phone. Test only.' : 'Warnings from the laptop.',
+    );
+  };
 
   const runAimCheck = () => {
     AccessibilityInfo.announceForAccessibility('Checking aim');
@@ -106,6 +122,32 @@ export default function CameraScreen() {
           ) : null}
           <View style={[styles.switchKnob, !sharingEnabled && styles.switchKnobOff]} />
           {sharingEnabled ? null : (
+            <Text allowFontScaling style={styles.switchWordOff}>Off</Text>
+          )}
+        </Pressable>
+      </Card>
+
+      <Card style={styles.sharingCard}>
+        <View style={styles.sharingCopy}>
+          <Text allowFontScaling style={styles.sharingTitle}>
+            Find obstacles on{'\n'}this phone
+          </Text>
+          <Text allowFontScaling style={styles.sharingCaption}>
+            Test only. Off uses the laptop.
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="Find obstacles on this phone"
+          accessibilityHint="Test only. Live warnings come from this phone instead of the laptop."
+          accessibilityState={{ checked: onPhone }}
+          onPress={toggleOnPhone}
+          style={({ pressed }) => [styles.switchTrack, onPhone && styles.switchTrackOn, pressed && styles.pressed]}>
+          {onPhone ? (
+            <Text allowFontScaling style={styles.switchWordOn}>On</Text>
+          ) : null}
+          <View style={[styles.switchKnob, !onPhone && styles.switchKnobOff]} />
+          {onPhone ? null : (
             <Text allowFontScaling style={styles.switchWordOff}>Off</Text>
           )}
         </Pressable>

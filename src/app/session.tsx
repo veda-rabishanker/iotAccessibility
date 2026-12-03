@@ -3,14 +3,17 @@ import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { CameraFrameSource } from '@/components/camera-frame-source';
 import { ActionButton, LogoMark } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
 import { useCrossingAssist } from '@/hooks/use-crossing-assist';
 import { useLiveCues } from '@/hooks/use-live-cues';
+import { useOnDeviceCues } from '@/hooks/use-on-device-cues';
 import { useRouteWarnings } from '@/hooks/use-route-warnings';
 import { useSightingBridge } from '@/hooks/use-sighting-bridge';
 import { useTurnGuide } from '@/hooks/use-turn-guide';
 import { useWalkFix } from '@/hooks/use-walk-fix';
+import { getLiveDetectorSource, type LiveDetectorSource } from '@/lib/live-detector-setting';
 import { getActiveRoute } from '@/lib/routing/active-route';
 
 type Phase = 'active' | 'paused' | 'completed';
@@ -131,13 +134,23 @@ export default function SessionScreen() {
   const warnings = useRouteWarnings(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
   // Spoken directions: the phone is in a pocket, so the route is told, not shown.
   const turns = useTurnGuide(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
-  // Live camera warnings from the laptop ("Chair ahead. Pass on the right."); no GPS needed.
-  const live = useLiveCues(walking, crossing.state === 'crossing');
+  // Live camera warnings ("Chair ahead. Pass on the right."); no GPS needed. From the laptop
+  // by default; from this phone's own detector when chosen in Camera settings (falls back to
+  // the laptop when this build cannot run it).
+  const [detectorSource, setDetectorSource] = useState<LiveDetectorSource>('laptop');
+  useEffect(() => {
+    void getLiveDetectorSource().then(setDetectorSource);
+  }, []);
+  const onPhone = useOnDeviceCues(walking && detectorSource === 'phone', crossing.state === 'crossing');
+  const live = useLiveCues(
+    walking && (detectorSource === 'laptop' || onPhone.fallbackToLaptop),
+    crossing.state === 'crossing',
+  );
   const warningsText =
     warnings.count === null
       ? ''
       : `Route obstacles: ${warnings.count} on the map along this route.${warnings.last ? ` Last: ${warnings.last.speech}` : ''}`;
-  const mapText = [turns.text ?? '', live.text, walkFix.error ?? '', bridge.text, warningsText].filter(Boolean).join('\n');
+  const mapText = [turns.text ?? '', onPhone.text, live.text, walkFix.error ?? '', bridge.text, warningsText].filter(Boolean).join('\n');
   const crossingText =
     crossing.error ??
     (crossing.state === 'crossing' && crossing.lastCue
@@ -194,6 +207,8 @@ export default function SessionScreen() {
 
   return (
     <SafeAreaView style={styles.safe}>
+      {/* The on-phone detector reads the collar camera itself (hidden). */}
+      {onPhone.ready ? <CameraFrameSource onFrame={onPhone.onFrame} /> : null}
       <View style={styles.screen}>
         <View style={styles.statusRow}>
           <Pressable

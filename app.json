@@ -49,7 +49,9 @@
         {
           "locationWhenInUsePermission": "Strider uses your location to show obstacles near you and to tag obstacles you report."
         }
-      ]
+      ],
+      "onnxruntime-react-native",
+      "./plugins/with-detector-model"
     ],
     "experiments": {
       "typedRoutes": true,
