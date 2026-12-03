@@ -11,6 +11,9 @@ wait. Three of them together pinned a 24-thread laptop at 94% and starved everyt
 That starvation is the likely reason the first walk confirmed 0 obstacles: a pole needs
 3 sightings in about a second, and the mapping model was running at half its rate.
 
+(Measured with the YOLOE-26m mapping model, now disabled: mapping reuses the live detector's
+boxes, so the viewer runs two models, the live detector and depth.)
+
 Set STRIDER_ORT_THREADS to override the per-session thread count.
 """
 
@@ -22,7 +25,7 @@ from pathlib import Path
 
 def threads_per_session(cpu_count: int | None = None, sessions: int = 3) -> int:
     """A fair share of the CPU for one of `sessions` concurrent models: 1-6 threads, or up to
-    12 when it runs alone (--map-only: 383 ms at 6 threads, 252 ms at 12 on a 24-thread CPU)."""
+    12 when it runs alone (the old --map-only: 383 ms at 6 threads, 252 ms at 12 on a 24-thread CPU)."""
     override = os.environ.get("STRIDER_ORT_THREADS", "")
     if override.isdigit() and int(override) > 0:
         return int(override)

@@ -13,8 +13,8 @@ Writes into detector/weights/:
     yoloe26n_walk.onnx      YOLOE-26n detection-only, Strider prompts baked in [1, 4+K, 8400]
     yoloe26n_walk.json      the prompt list, checked by the runtime against detector/vocab.py
     yoloe26m_map.onnx       YOLOE-26m, Strider prompts + extra pole wordings: the community-map
-                            detector (detector/mapping.py; ~226 ms/frame on a laptop CPU, so
-                            not for live warnings)
+                            detector, DISABLED for now (mapping reuses the live YOLOE-26n boxes so
+                            live warnings get the CPU); ~226 ms/frame on a laptop CPU
     yoloe26m_map.json       its prompt list (vocab.MAP_PROMPTS)
 
     --only map              export just the mapping model

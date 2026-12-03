@@ -10,6 +10,20 @@ NMS_IOU = 0.5
 LETTERBOX_FILL = 114
 
 
+@dataclass(frozen=True)
+class Detections:
+    """One live inference result, as the pipeline publishes it for the map bridge.
+
+    ``seq`` counts results so a reader handles each once; ``t`` is ``time.monotonic()``
+    when the boxes were ready; ``frame_size`` is (width, height) of the frame the boxes
+    (source-frame pixels) came from."""
+
+    seq: int
+    t: float
+    frame_size: tuple[int, int]
+    boxes: tuple[Box, ...]
+
+
 @dataclass
 class Letterbox:
     image: np.ndarray

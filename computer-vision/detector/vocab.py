@@ -6,7 +6,8 @@ model for live warnings (street prompts, then a few indoor ones); its order is t
 model's class order, so the export script imports this list and the runtime checks
 the exported prompt file against it. ``MAP`` is the street prompts plus extra pole
 wordings, baked into the larger
-YOLOE-26m model used only for the community map (slower, finds far more poles).
+YOLOE-26m model meant for the community map (slower, finds far more poles); disabled for now,
+mapping reuses the live model's boxes.
 """
 
 from __future__ import annotations
@@ -118,6 +119,7 @@ SPOKEN_BY_CLASS: dict[str, str] = {
 }
 
 
+# Disabled for now: the map bridge (mapping.py) reuses the live WALK boxes, not the MAP model.
 # Extra wordings for the mapping model. On 72 hand-labelled ADVIO street frames, YOLOE-26n
 # with WALK found poles in 1 of 12 pole frames; YOLOE-26m with these added found 10 of 12
 # (3 false of 53). Every one of them means "pole".

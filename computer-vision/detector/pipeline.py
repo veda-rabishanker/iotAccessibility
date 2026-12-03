@@ -2,7 +2,8 @@
 
 Threads:
 - capture: keeps only the newest frame (laptop webcam or ESP32 MJPEG URL).
-- detector (8 Hz): quality gate -> YOLO26n or YOLOE -> tracker -> policy -> cue.
+- detector (8 Hz): quality gate -> YOLO26n or YOLOE -> tracker -> policy -> cue. Each
+  result's boxes are also kept (``recent_detections``) for the map bridge.
 - depth (~4 Hz): Depth Anything V2 Small -> corridor finding, read by the detector loop.
 
 Nothing here raises on a missing camera or missing weights; the cue says why it is quiet.
@@ -14,6 +15,7 @@ import sys
 import threading
 import time
 import urllib.request
+from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -35,7 +37,7 @@ from quality import frame_is_usable
 from tracker import Tracker
 from vocab import COCO, WALK, Vocabulary, prompts_match
 from webcam import open_webcam
-from yolo import letterbox, predictions_to_boxes
+from yolo import Detections, letterbox, predictions_to_boxes
 
 WEIGHTS = _DETECTOR_DIR / "weights"
 INFER_PERIOD = 0.125
@@ -49,6 +51,8 @@ STALL_FAILED_READS = 8
 MODES = ("general", "crosswalk", "depth")
 OVERLAYS = ("boxes", "depth")
 DEFAULT_DETECTOR = "yoloe"
+# Live results kept for the map bridge, which reads them every 0.2 s: >1 s at 8 Hz.
+DETECTIONS_KEPT = 10
 
 
 @dataclass(frozen=True)
@@ -159,9 +163,13 @@ class Pipeline:
         self._still_ref: np.ndarray | None = None
         self._tracker = Tracker()
         self._boxes: list[Box] = []
+        # Recent live results, shared with the map bridge (it runs no model of its own).
+        self._detections: deque[Detections] = deque(maxlen=DETECTIONS_KEPT)
+        self._detections_seq = 0
         self._detector = DEFAULT_DETECTOR if DETECTORS[DEFAULT_DETECTOR].usable() else "yolo26n"
         self._sessions: dict[str, object] = {}
         self._depth = DepthModel()
+        self._depth_enabled = True
         self._depth_map: np.ndarray | None = None
         self._depth_finding: DepthFinding | None = None
         self._depth_time = 0.0
@@ -170,12 +178,16 @@ class Pipeline:
 
     # ---- control -------------------------------------------------------
 
-    def start(self, live: bool = True) -> None:
-        """Start capture, and unless ``live`` is False the live detector and depth loops.
-        ``live=False`` is the viewer's ``--map-only``: the mapping bridge gets the CPU, and
-        the viewer page shows no video or cues."""
-        if not self._threads and live:
-            for target, name in ((self._inference_loop, "detector"), (self._depth_loop, "depth")):
+    def start(self, depth: bool = True) -> None:
+        """Start capture, the live detector and (unless ``depth`` is False) the depth loop.
+        ``depth=False`` is ``--no-depth``: the detector runs alone, so no drop, head-height
+        or unnamed-obstacle cues."""
+        self._depth_enabled = depth
+        if not self._threads:
+            loops = [(self._inference_loop, "detector")]
+            if depth:
+                loops.append((self._depth_loop, "depth"))
+            for target, name in loops:
                 thread = threading.Thread(target=target, name=name, daemon=True)
                 thread.start()
                 self._threads.append(thread)
@@ -233,6 +245,23 @@ class Pipeline:
                 return None
             return self._frame.copy(), self._frame_seq
 
+    def latest_detections(self) -> Detections | None:
+        """The newest live detector result (immutable; safe to keep), or None."""
+        with self._lock:
+            return self._detections[-1] if self._detections else None
+
+    def recent_detections(self) -> tuple[Detections, ...]:
+        """The last few live results, oldest first (immutable). The map bridge reads these
+        instead of running a model, so the live loop keeps the CPU."""
+        with self._lock:
+            return tuple(self._detections)
+
+    def live_detector(self) -> str | None:
+        """File name of the live detector's weights, or None if they are missing."""
+        with self._lock:
+            spec = DETECTORS[self._detector]
+        return spec.path.name if spec.usable() else None
+
     def snapshot(self) -> dict:
         with self._lock:
             cue = self._cue
@@ -249,6 +278,7 @@ class Pipeline:
                 "inference_ms": self._inference_ms,
                 "depth_ms": self._depth_ms,
                 "depth_available": self._depth.available(),
+                "depth_enabled": self._depth_enabled,
                 "detector": self._detector,
                 "overlay": self._overlay,
                 "mode": self._mode,
@@ -272,6 +302,7 @@ class Pipeline:
             self._still_ref = None
             self._depth_finding = None
             self._depth_map = None
+            self._detections.clear()
         self._capture_thread = threading.Thread(
             target=self._capture_loop, args=(gen,), name="capture", daemon=True
         )
@@ -441,6 +472,10 @@ class Pipeline:
             if cue.kind == "obstacle" and cue.source == "depth":
                 self._still_ref = thumb
             self._boxes = boxes
+            # For the map bridge: a tuple of frozen boxes, no frame copy, nothing heavy here.
+            self._detections_seq += 1
+            self._detections.append(Detections(self._detections_seq, now,
+                                               (frame.shape[1], frame.shape[0]), tuple(boxes)))
         self._publish(cue, inference_ms, frame, boxes)
 
     # ---- publish -------------------------------------------------------

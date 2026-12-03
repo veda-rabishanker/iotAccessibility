@@ -21,15 +21,15 @@ import onnxruntime as ort
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "detector"))
-from sightings import MIN_BOX_CONFIDENCE, CameraGeometry, Fix, SightingReporter  # noqa: E402
+from sightings import CameraGeometry, Fix, SightingReporter  # noqa: E402
 from tilt import TiltEstimator, camera_height_from_body_height  # noqa: E402
-from mapping import mapping_detector  # noqa: E402
 from vocab import WALK, Vocabulary, read_prompts, vocab_from_prompts  # noqa: E402
-from yolo import letterbox, predictions_to_boxes  # noqa: E402 (after sys.path)
+from yolo import CONFIDENCE_MIN, letterbox, predictions_to_boxes  # noqa: E402 (after sys.path)
 
-# The mapping model (YOLOE-26m + pole wordings) when exported, else the live YOLOE-26n.
-_DEFAULT = mapping_detector()
-WEIGHTS = _DEFAULT[0] if _DEFAULT else HERE / "detector" / "weights" / "yoloe26n_walk.onnx"
+# As the viewer's map bridge does now: the live YOLOE-26n with the live decode floor. The
+# YOLOE-26m map model (disabled in the bridge) can still be tried with --weights and
+# --min-confidence 0.2 (sightings.MIN_BOX_CONFIDENCE).
+WEIGHTS = HERE / "detector" / "weights" / "yoloe26n_walk.onnx"
 
 
 def vocab_for(weights: Path) -> Vocabulary:
@@ -76,6 +76,8 @@ def main() -> None:
     parser.add_argument("--body-height", type=float, default=None,
                         help="walker's height in metres; sets the camera height to 72%% of it (overrides --height)")
     parser.add_argument("--weights", type=Path, default=WEIGHTS, help="exported YOLOE .onnx (with its .json)")
+    parser.add_argument("--min-confidence", type=float, default=CONFIDENCE_MIN,
+                        help="decode floor for boxes (default: the live detector's)")
     parser.add_argument("--out", default="reports", help="output name for the .json and .jpg")
     args = parser.parse_args()
 
@@ -109,7 +111,7 @@ def main() -> None:
         rgb = cv2.cvtColor(boxed.image, cv2.COLOR_BGR2RGB)
         tensor = (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
         boxes = predictions_to_boxes(session.run(None, {name: tensor})[0], boxed, vocab,
-                                     min_confidence=MIN_BOX_CONFIDENCE)
+                                     min_confidence=args.min_confidence)
         fix, heading = fix_at(gps, t, heading)
         for report in reporter.update(boxes, t, fix, seen_at=start + timedelta(seconds=t)):
             report["frame"] = int(row["index"])  # Extra fields for checking; not uploaded.

@@ -4,11 +4,12 @@ import math
 import numpy as np
 import pytest
 
-from mapping import FIX_STALE_S, FixTracker, MappingBridge, PhoneFix, mapping_detector, parse_fix
+from mapping import DETECTIONS_STALE_S, FIX_STALE_S, FixTracker, MappingBridge, PhoneFix, parse_fix
 from policy import Box
 from sightings import map_confidence
 from supabase_client import RejectedSighting
 from vocab import MAP, MAP_PROMPTS, STREET_PROMPTS, read_prompts, vocab_from_prompts, walk_prompts
+from yolo import Detections
 
 M_PER_DEG = 111_320.0
 
@@ -80,17 +81,6 @@ def test_current_is_none_until_a_direction_and_when_stale():
 
 # ---- detector choice -----------------------------------------------------------
 
-def test_mapping_detector_prefers_the_map_model(tmp_path):
-    assert mapping_detector(tmp_path) is None
-    (tmp_path / "yoloe26n_walk.onnx").write_bytes(b"x")
-    (tmp_path / "yoloe26n_walk.json").write_text(json.dumps({"prompts": walk_prompts()}))
-    assert mapping_detector(tmp_path)[0].name == "yoloe26n_walk.onnx"
-    (tmp_path / "yoloe26m_map.onnx").write_bytes(b"x")
-    (tmp_path / "yoloe26m_map.json").write_text(json.dumps({"prompts": ["pole", "lamp post"]}))
-    path, vocab = mapping_detector(tmp_path)
-    assert path.name == "yoloe26m_map.onnx" and vocab.size == 2
-
-
 def test_extra_wordings_mean_pole():
     vocab = vocab_from_prompts("m", ["car", "lamp post", "something new"])
     assert [vocab.lookup(i).class_name for i in range(3)] == ["vehicle", "pole", "pole"]
@@ -122,7 +112,10 @@ def test_reported_confidence_always_passes_the_map_floor():
     assert map_confidence(0.1) == 0.5
 
 
-# ---- the bridge end to end, with a fake detector and uploader -------------------
+# ---- the bridge end to end, fed fake live-detector results ------------------------
+
+POLE = Box(class_name="pole", rank=2, confidence=0.6, x0=300, y0=150, x1=330, y1=470)
+
 
 class Clock:
     def __init__(self):
@@ -132,25 +125,42 @@ class Clock:
         return self.t
 
 
-def make_bridge(tmp_path, uploader, config=object()):
+class FakeLive:
+    """Stands in for the pipeline: frames for tilt, and recent live results (oldest first)."""
+
+    def __init__(self, clock, boxes=(POLE,), size=(640, 480)):
+        self.clock, self.boxes, self.size = clock, tuple(boxes), size
+        self.results: list[Detections] = []
+        self.frame_seq = 0
+
+    def frames(self):
+        self.frame_seq += 1
+        return np.zeros((self.size[1], self.size[0], 3), np.uint8), self.frame_seq
+
+    def infer(self, boxes=None):
+        seq = self.results[-1].seq + 1 if self.results else 1
+        self.results = [*self.results[-9:], Detections(seq, self.clock.t, self.size,
+                                                       self.boxes if boxes is None else tuple(boxes))]
+
+    def recent(self):
+        return tuple(self.results)
+
+
+def make_bridge(tmp_path, uploader, config=object(), boxes=(POLE,)):
     clock = Clock()
-    seq = {"n": 0}
-
-    def frames():
-        seq["n"] += 1
-        return np.zeros((480, 640, 3), np.uint8), seq["n"]
-
-    bridge = MappingBridge(frames, config, detector=(tmp_path / "fake.onnx", MAP),
+    live = FakeLive(clock, boxes)
+    bridge = MappingBridge(live.frames, live.recent, config, detector_name=lambda: "yoloe26n_walk.onnx",
                            uploader=uploader, log_dir=tmp_path, clock=clock)
-    pole = Box(class_name="pole", rank=2, confidence=0.6, x0=300, y0=150, x1=330, y1=470)
-    bridge._detect = lambda frame: [pole]  # no model needed
+    bridge.live = live
     return bridge, clock
 
 
 def walk(bridge, clock, seconds):
+    """Live results every 0.25 s, the bridge ticking after each."""
     reports = []
     for _ in range(int(seconds / 0.25)):
         clock.t += 0.25
+        bridge.live.infer()
         bridge.set_fix(body(courseDeg=0.0, speedMps=1.2, bodyHeightM=1.8))
         reports += bridge.step()
     return reports
@@ -215,3 +225,58 @@ def test_bridge_logs_only_when_not_configured(tmp_path):
     walk(bridge, clock, 4)
     assert bridge.upload_next() is True
     assert bridge.status()["configured"] is False
+
+
+def test_bridge_uses_each_live_result_once(tmp_path):
+    bridge, clock = make_bridge(tmp_path, uploader=lambda c, r: {})
+    seen = []
+    bridge._reporter.update = lambda boxes, now, fix, **kw: seen.append((now, kw["frame_size"])) or []
+    bridge.set_fix(body(courseDeg=0.0, speedMps=1.2))
+    bridge.live.infer()
+    bridge.step()
+    bridge.step()  # nothing new: not fed again
+    assert len(seen) == 1
+    # Several results between two ticks (live 8 Hz, bridge 5 Hz): every one is fed, in order.
+    for _ in range(3):
+        clock.t += 0.1
+        bridge.live.infer()
+    bridge.step()
+    assert [t for t, _ in seen] == pytest.approx([100.0, 100.1, 100.2, 100.3])
+    assert seen[0][1] == (640, 480)
+
+
+def test_bridge_skips_stale_live_results(tmp_path):
+    bridge, clock = make_bridge(tmp_path, uploader=lambda c, r: {})
+    seen = []
+    bridge._reporter.update = lambda boxes, now, fix, **kw: seen.append(now) or []
+    bridge.live.infer()  # the detector's last result, then it stalls
+    clock.t += DETECTIONS_STALE_S + 0.5
+    bridge.set_fix(body(courseDeg=0.0, speedMps=1.2))
+    assert bridge.step() == [] and seen == []
+
+
+def test_bridge_ignores_live_movers_and_unmapped_classes(tmp_path):
+    person = Box(class_name="person", rank=2, confidence=0.9, x0=100, y0=100, x1=200, y1=470, mover=True)
+    chair = Box(class_name="chair", rank=2, confidence=0.9, x0=400, y0=300, x1=500, y1=470)
+    bridge, clock = make_bridge(tmp_path, uploader=lambda c, r: {}, boxes=(person, chair))
+    assert walk(bridge, clock, 4) == []
+    assert bridge._mover_boxes == [(100, 100, 200, 470)]  # kept out of the tilt estimate
+
+
+def test_bridge_places_with_the_live_frame_size(tmp_path):
+    clock = Clock()
+    # The same pole in a QVGA frame: half the pixels, same place.
+    small = Box(class_name="pole", rank=2, confidence=0.6, x0=150, y0=75, x1=165, y1=235)
+    live = FakeLive(clock, (small,), size=(320, 240))
+    bridge = MappingBridge(live.frames, live.recent, object(), uploader=lambda c, r: {},
+                           log_dir=tmp_path, clock=clock)
+    bridge.live = live
+    vga, vga_clock = make_bridge(tmp_path, uploader=lambda c, r: {})
+    a, b = walk(bridge, clock, 4), walk(vga, vga_clock, 4)
+    assert len(a) == len(b) == 1
+    assert a[0]["location"]["lat"] == pytest.approx(b[0]["location"]["lat"], abs=2e-6)
+
+
+def test_status_names_the_live_detector(tmp_path):
+    bridge, _clock = make_bridge(tmp_path, uploader=lambda c, r: {})
+    assert bridge.status()["detector"] == "yoloe26n_walk.onnx"

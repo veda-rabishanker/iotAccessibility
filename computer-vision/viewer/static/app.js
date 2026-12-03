@@ -106,7 +106,11 @@
       }
     }
     parts.push("detector " + (data.inference_ms || 0) + " ms");
-    parts.push(data.depth_available ? "depth " + (data.depth_ms || 0) + " ms" : "depth model missing");
+    if (data.depth_enabled === false) {
+      parts.push("depth off");
+    } else {
+      parts.push(data.depth_available ? "depth " + (data.depth_ms || 0) + " ms" : "depth model missing");
+    }
     return parts.join(" · ");
   }
 

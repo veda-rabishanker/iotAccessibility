@@ -2,8 +2,9 @@
 
 During a walking session the app POSTs its GPS fix to the laptop viewer every second
 (``POST /api/fix``). While a fresh fix is arriving, this module takes the newest camera
-frame from the pipeline a few times a second, runs the mapping detector at ~2 Hz,
-estimates the camera's tilt from the walk (tilt.py), and feeds ``SightingReporter``.
+frame from the pipeline a few times a second to estimate the camera's tilt from the walk
+(tilt.py), and feeds each new result of the LIVE detector (``Pipeline.recent_detections``)
+to ``SightingReporter``. It runs no model of its own, so live warnings keep the CPU.
 Each report is uploaded to Supabase with the phone's device id (supabase_client.py) and
 appended to ``logs/sightings-<date>.jsonl`` with the upload result, for checking later.
 
@@ -20,48 +21,33 @@ import math
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-import cv2
 import numpy as np
 
-from ort_session import cpu_session
-from sightings import MIN_BOX_CONFIDENCE, CameraGeometry, Fix, SightingReporter
+from sightings import CameraGeometry, Fix, SightingReporter
 from supabase_client import RejectedSighting, SupabaseConfig, report_sighting
 from tilt import TiltEstimator, camera_height_from_body_height
-from vocab import Vocabulary, read_prompts, vocab_from_prompts
-from yolo import letterbox, predictions_to_boxes
+from yolo import Detections
 
 DETECTOR_DIR = Path(__file__).resolve().parent
-WEIGHTS = DETECTOR_DIR / "weights"
 LOG_DIR = DETECTOR_DIR.parent / "logs"
 
-# Mapping model first (YOLOE-26m + pole wordings, tools/export_models.py), else the live one.
-MAPPING_WEIGHTS = ("yoloe26m_map.onnx", "yoloe26n_walk.onnx")
+# The YOLOE-26m map model (tools/export_models.py --only map, vocab.MAP_PROMPTS) is disabled for
+# now: mapping reuses the live YOLOE-26n boxes so live warnings get the CPU to themselves.
 
 FIX_STALE_S = 3.0  # a fix older than this means the session stopped (or the phone left)
 COURSE_MIN_SPEED = 0.5  # m/s; below this the phone's course is noise
 HEADING_BASELINE_M = 3.0  # recent fixes this far apart give a walking direction
 HEADING_WINDOW_S = 10.0
-TICK_S = 0.2  # tilt runs on every new frame up to this rate
-DETECT_PERIOD_S = 0.5  # mapping detector ~2 Hz alongside the live models (~360 ms each)
-MAP_ONLY_DETECT_PERIOD_S = 0.3  # ~3 Hz with the CPU to itself (--map-only): more chances per pole
+TICK_S = 0.2  # tilt runs on every new frame up to this rate; new live results are read as often
+DETECTIONS_STALE_S = 1.0  # an older live result (detector stalled) is not used
 RETRY_S = 5.0
 MAX_QUEUE = 200
 DEFAULT_CAMERA_HEIGHT_M = 1.3
-
-
-def mapping_detector(weights_dir: Path = WEIGHTS) -> tuple[Path, Vocabulary] | None:
-    """The best exported mapping model and its class meanings, or None if none exist."""
-    for name in MAPPING_WEIGHTS:
-        path = weights_dir / name
-        prompts = read_prompts(path.with_suffix(".json"))
-        if path.is_file() and prompts:
-            return path, vocab_from_prompts(path.stem, prompts)
-    return None
 
 
 @dataclass(frozen=True)
@@ -160,28 +146,30 @@ class FixTracker:
 
 
 FrameSource = Callable[[], "tuple[np.ndarray, int] | None"]
+DetectionSource = Callable[[], Sequence[Detections]]  # recent live results, oldest first
 Uploader = Callable[[SupabaseConfig, dict], dict]
 
 
 class MappingBridge:
-    """Runs the mapping chain while the app sends fixes; uploads what it finds."""
+    """Runs the mapping chain on the live detector's results while the app sends fixes;
+    uploads what it finds. ``frames`` and ``detections`` are ``Pipeline.latest_frame`` and
+    ``Pipeline.recent_detections``; ``detector_name`` names the live detector for status.
+    ``clock`` must be the clock of ``Detections.t`` (time.monotonic)."""
 
     def __init__(
         self,
         frames: FrameSource,
+        detections: DetectionSource,
         config: SupabaseConfig | None,
-        detector: tuple[Path, Vocabulary] | None = None,
+        detector_name: Callable[[], str | None] = lambda: None,
         uploader: Uploader = report_sighting,
         log_dir: Path | None = LOG_DIR,
         clock: Callable[[], float] = time.monotonic,
-        detect_period_s: float = DETECT_PERIOD_S,
-        threads: int | None = None,
     ) -> None:
-        self._threads_n = threads
         self._frames = frames
-        self._detect_period_s = detect_period_s
+        self._detections = detections
+        self._detector_name = detector_name
         self._config = config
-        self._detector = detector if detector is not None else mapping_detector()
         self._uploader = uploader
         self._log_dir = log_dir
         self._clock = clock
@@ -192,9 +180,8 @@ class MappingBridge:
         self._reporter = SightingReporter(device_id="")
         self._tilt: TiltEstimator | None = None
         self._pitch_deg: float | None = None
-        self._session = None
-        self._last_seq: int | None = None
-        self._last_detect = -math.inf
+        self._last_frame_seq: int | None = None
+        self._last_detections_seq: int | None = None
         self._mover_boxes: list[tuple[int, int, int, int]] = []
         self._queue: deque[dict] = deque(maxlen=MAX_QUEUE)
         self._wake = threading.Event()
@@ -241,42 +228,32 @@ class MappingBridge:
             self._stop.wait(max(0.0, TICK_S - (self._clock() - started)))
 
     def step(self) -> list[dict]:
-        """One tick: new frame -> tilt, and every detect period -> detector -> reports.
+        """One tick: new frame -> tilt; new live detector result -> reports.
         Returns the reports queued this tick (for tests)."""
         now = self._clock()
         with self._lock:
             fix = self._fixes.current(now)
             device_id, body_height = self._device_id, self._body_height_m
-        if fix is None or self._detector is None:
+        if fix is None:
             return []
         grabbed = self._frames()
-        if grabbed is None:
-            return []
-        frame, seq = grabbed
-        if seq == self._last_seq:
-            return []
-        self._last_seq = seq
-        height, width = frame.shape[:2]
+        if grabbed is not None and grabbed[1] != self._last_frame_seq:
+            frame, self._last_frame_seq = grabbed
+            height, width = frame.shape[:2]
+            camera = CameraGeometry().for_frame(width, height)
+            if self._tilt is None or self._tilt.fx != camera.fx:
+                self._tilt = TiltEstimator(fx=camera.fx)
+            estimate = self._tilt.update(frame, ignore=self._mover_boxes)
+            if estimate is not None:
+                self._pitch_deg = estimate.pitch_down_deg
 
-        camera = CameraGeometry().for_frame(width, height)
-        if self._tilt is None or self._tilt.fx != camera.fx:
-            self._tilt = TiltEstimator(fx=camera.fx)
-        estimate = self._tilt.update(frame, ignore=self._mover_boxes)
-        if estimate is not None:
-            self._pitch_deg = estimate.pitch_down_deg
-
-        if now - self._last_detect < self._detect_period_s:
-            return []
-        self._last_detect = now
-        boxes = self._detect(frame)
-        self._mover_boxes = [(int(b.x0), int(b.y0), int(b.x1), int(b.y1)) for b in boxes if b.mover]
-        camera_height = (camera_height_from_body_height(body_height) if body_height
-                         else DEFAULT_CAMERA_HEIGHT_M)
-        self._reporter.device_id = device_id
-        self._reporter.camera = camera.with_pose(camera_height_m=camera_height,
-                                                 pitch_down_deg=self._pitch_deg)
-        reports = self._reporter.update(boxes, now, fix, seen_at=datetime.now(timezone.utc),
-                                        frame_size=(width, height))
+        reports: list[dict] = []
+        for result in self._detections():
+            if self._last_detections_seq is not None and result.seq <= self._last_detections_seq:
+                continue
+            self._last_detections_seq = result.seq  # each live result is used once
+            if now - result.t <= DETECTIONS_STALE_S:
+                reports += self._report(result, fix, device_id, body_height)
         if reports:
             with self._lock:
                 self._counts["found"] += len(reports)
@@ -284,15 +261,19 @@ class MappingBridge:
             self._wake.set()
         return reports
 
-    def _detect(self, frame: np.ndarray):
-        path, vocab = self._detector
-        if self._session is None:
-            self._session = cpu_session(path, self._threads_n)
-        boxed = letterbox(frame)
-        rgb = cv2.cvtColor(boxed.image, cv2.COLOR_BGR2RGB)
-        tensor = (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
-        output = self._session.run(None, {self._session.get_inputs()[0].name: tensor})[0]
-        return predictions_to_boxes(output, boxed, vocab, min_confidence=MIN_BOX_CONFIDENCE)
+    def _report(self, result: Detections, fix: Fix, device_id: str,
+                body_height: float | None) -> list[dict]:
+        """Feed one live result to the reporter, exactly as the mapping model's boxes were."""
+        boxes = list(result.boxes)
+        width, height = result.frame_size
+        self._mover_boxes = [(int(b.x0), int(b.y0), int(b.x1), int(b.y1)) for b in boxes if b.mover]
+        camera_height = (camera_height_from_body_height(body_height) if body_height
+                         else DEFAULT_CAMERA_HEIGHT_M)
+        self._reporter.device_id = device_id
+        self._reporter.camera = CameraGeometry().for_frame(width, height).with_pose(
+            camera_height_m=camera_height, pitch_down_deg=self._pitch_deg)
+        return self._reporter.update(boxes, result.t, fix, seen_at=datetime.now(timezone.utc),
+                                     frame_size=(width, height))
 
     def _upload_loop(self) -> None:
         while not self._stop.is_set():
@@ -353,12 +334,13 @@ class MappingBridge:
 
     def status(self) -> dict:
         now = self._clock()
+        detector = self._detector_name()  # outside our lock: it takes the pipeline's
         with self._lock:
             last = self._fixes.latest()
             fix_age = None if last is None else round(now - last.t, 1)
             return {
                 "configured": self._config is not None,
-                "detector": self._detector[0].name if self._detector else None,
+                "detector": detector,
                 "active": last is not None and now - last.t <= FIX_STALE_S,
                 "fixAgeS": fix_age,
                 "headingDeg": None if self._fixes.heading_deg is None else round(self._fixes.heading_deg),
