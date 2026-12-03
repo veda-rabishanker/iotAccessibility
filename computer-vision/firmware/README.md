@@ -100,3 +100,19 @@ Defaults: VGA (640×480), quality 12, not flipped (see Frame size). `rssi` is th
 Open `http://<camera-ip>:81/stream` in Safari or Chrome to watch the raw stream.
 
 The onboard flash LED is GPIO 4, shared with the camera data lines. This sketch does not drive GPIO 4.
+
+## Wrist unit (`strider_wrist/`)
+
+Vibration cues over Wi-Fi: **Seeed XIAO ESP32C3** (esptool says C3; the parts list said S3) + **DRV2605L** haptic driver on **D2 = SDA, D3 = SCL** (found with `scanall`; the parts list said D4/D5), one motor on the driver's OUT+/OUT−. The phone is the hub: it sends `/cue?name=…` for veer and crossing cues it works out itself, and for the laptop's obstacle cues.
+
+```bash
+arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32C3 --output-dir build .
+arduino-cli upload  -p COM4 --fqbn esp32:esp32:XIAO_ESP32C3 --input-dir build .
+```
+
+- **HTTP (port 80):** `GET /status` (`"device":"strider","role":"haptic"`, so the app's device search finds it), `/cue?name=<pattern>`, `/pulse?ms=200&strength=80`, `/alive` (phone keep-alive every ~2 s during a session; silence for 6 s plays `lost`, up to 3 times; `/alive?end=1` ends the session), `/control?strength=0-100&motor=erm|lra` (saved), `/wifi` (setup page).
+- **Patterns** (starting set from `strider-info.txt`, named by the *correction*): `ready` 2 short · `obstacle` 3 short · `correct-left` short+long · `correct-right` long+short · `crossing` 1 long · `urgent` 5 fast strong · `lost` 3+3 medium. A cue interrupts the one playing only if it's at least as urgent.
+- **Wi-Fi:** the camera's code, copied (change both together): saved hotspots, then `config.h`, else its own `Strider-WRIST` hotspot (password `strider-wrist`, 192.168.4.1/wifi).
+- **Serial bench commands (115200):** a pattern name, `status`, `scan`, `scanall` (every pin pair), `regs` (driver registers + fault bits), `motor erm|lra`, `effect <1-123>` (the chip's built-in effects).
+- **Status 2026-12-02:** flashed; the driver answers (DRV2605L, no faults) and every pattern plays, but **nothing has been felt yet**: a motor wire's solder joint had broken. **Motor type (ERM or LRA) still unknown**; in LRA mode the driver measured a ~250 Hz period on its output, a hint of an LRA. After re-soldering, run `motor erm` + `effect 47`, then `motor lra` + `effect 47`, and keep whichever buzzes.
+- Types live in `strider_types.h` because the Arduino build puts its generated prototypes above the first function, before structs declared in the sketch.
