@@ -10,8 +10,8 @@ export default function CameraScreen() {
   const [status, setStatus] = useState('Connected');
   const [aimResult, setAimResult] = useState<string | null>(null);
   const [sharingEnabled, setSharingEnabled] = useState(false);
-  // Live warnings worked out on this phone (default) or on the laptop test bench. Without the
-  // models in this build the session quietly uses the laptop.
+  // Live warnings from the laptop (default) or worked out on this phone (needs a development
+  // build with the models; without them the session quietly uses the laptop).
   const [onPhone, setOnPhone] = useState(false);
   useEffect(() => {
     void getLiveDetectorSource().then((source) => setOnPhone(source === 'phone'));
@@ -133,7 +133,7 @@ export default function CameraScreen() {
             Find obstacles on{'\n'}this phone
           </Text>
           <Text allowFontScaling style={styles.sharingCaption}>
-            Off uses the laptop.
+            Needs a Mac-made build. Off uses the laptop.
           </Text>
         </View>
         <Pressable

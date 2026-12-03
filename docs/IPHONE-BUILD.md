@@ -123,7 +123,7 @@ What it shows:
 To try it during a real session:
 
 1. Start the collar camera and connect it the usual way (the setup page or hotspot, see `docs/HANDOFF.md`). **Stop the laptop viewer** if it's reading the camera, because the camera serves one viewer at a time.
-2. In Strider, open **Camera** and check **"Find obstacles on this phone"** is on (it is by default; off uses the laptop).
+2. In Strider, open **Camera** and turn on **"Find obstacles on this phone"** (off, the default, uses the laptop).
 3. Start a session. The helper line on the session screen should say:
 
    `Camera warnings (this phone, Core ML): on. A + B ms per frame.`
