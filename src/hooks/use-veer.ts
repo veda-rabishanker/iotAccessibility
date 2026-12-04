@@ -3,7 +3,9 @@ import { Accelerometer, Gyroscope } from 'expo-sensors';
 import * as Speech from 'expo-speech';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { sendWrist } from '@/hooks/use-wrist';
 import { HeadingTracker, SettleDetector, VeerMonitor, type VeerCue } from '@/lib/veer';
+import { patternForDrift } from '@/lib/wrist-cues';
 
 /** Sensor rate. 50 Hz is plenty for walking turns and easy on the battery. */
 const SENSOR_INTERVAL_MS = 20;
@@ -30,9 +32,10 @@ export type VeerState = {
   error: string | null;
 };
 
-/** Says and buzzes a cue. Left: one long buzz. Right: two short ones. Speech is silent on
+/** Says and buzzes a cue (phone, and the wristband's correction pattern). Left: one long buzz. Right: two short ones. Speech is silent on
  * an iPhone in silent mode, so the buzz carries the cue on its own. */
 export async function deliver(cue: VeerCue): Promise<void> {
+  sendWrist(patternForDrift(cue.side));
   Speech.stop();
   Speech.speak(cue.speech, { rate: 1.05 });
   if (cue.side === 'left') {

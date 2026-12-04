@@ -3,7 +3,9 @@ import * as Haptics from 'expo-haptics';
 import * as Speech from 'expo-speech';
 import { useEffect, useRef, useState } from 'react';
 
+import { sendWrist } from '@/hooks/use-wrist';
 import { isUrgent, LiveCueSpeaker, parseLiveCue, POLL_MS, type LiveCue } from '@/lib/live-cues';
+import { patternForLiveCue } from '@/lib/wrist-cues';
 import { bridgeUrl } from '@/lib/sighting-bridge';
 
 const LAPTOP_URL = bridgeUrl(Constants.expoConfig?.hostUri, process.env.EXPO_PUBLIC_STRIDER_BRIDGE_URL);
@@ -13,11 +15,15 @@ export type LiveCuesStatus = {
   /** For the screen: whether the laptop answers, and the last warning spoken. */
   text: string;
   last: LiveCue | null;
+  /** Phone clock (ms) when `last` was given. */
+  lastAtMs: number | null;
+  /** The laptop answers and has camera frames ('on'), answers without a camera, or doesn't. */
+  link: 'off' | 'connecting' | 'on' | 'no-camera' | 'no-laptop';
 };
 
 /**
- * Say a live warning and buzz: urgent ones interrupt other speech and buzz hard, the rest
- * buzz lightly. Shared by the laptop path (below) and the on-phone detector
+ * Say a live warning and buzz (phone and wristband): urgent ones interrupt other speech and
+ * buzz hard, the rest buzz lightly. Shared by the laptop path (below) and the on-phone detector
  * (`use-on-device-cues.ts`), so both sound the same.
  */
 export function deliverLiveCue(cue: LiveCue): void {
@@ -28,6 +34,7 @@ export function deliverLiveCue(cue: LiveCue): void {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   }
   Speech.speak(cue.speech, { rate: 1.1 });
+  sendWrist(patternForLiveCue(cue));
 }
 
 /**
@@ -38,7 +45,8 @@ export function deliverLiveCue(cue: LiveCue): void {
  */
 export function useLiveCues(enabled: boolean, crossing: boolean): LiveCuesStatus {
   const [connected, setConnected] = useState<boolean | null>(null);
-  const [last, setLast] = useState<LiveCue | null>(null);
+  const [cameraMissing, setCameraMissing] = useState(false);
+  const [last, setLast] = useState<{ cue: LiveCue; atMs: number } | null>(null);
   const crossingRef = useRef(crossing);
   useEffect(() => {
     crossingRef.current = crossing;
@@ -56,12 +64,14 @@ export function useLiveCues(enabled: boolean, crossing: boolean): LiveCuesStatus
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
       try {
         const response = await fetch(`${LAPTOP_URL}/api/cue`, { signal: controller.signal });
-        const cue = speaker.next(parseLiveCue(await response.json()), Date.now() / 1000, crossingRef.current);
+        const data: unknown = await response.json();
+        const cue = speaker.next(parseLiveCue(data), Date.now() / 1000, crossingRef.current);
         if (cancelled) return;
         setConnected(true);
+        setCameraMissing((data as { reason?: unknown } | null)?.reason === 'camera-missing');
         if (cue) {
           deliverLiveCue(cue);
-          setLast(cue);
+          setLast({ cue, atMs: Date.now() });
         }
       } catch {
         if (!cancelled) setConnected(false);
@@ -77,8 +87,14 @@ export function useLiveCues(enabled: boolean, crossing: boolean): LiveCuesStatus
     };
   }, [enabled]);
 
-  if (!enabled) return { text: '', last: null };
-  if (!LAPTOP_URL) return { text: 'Camera warnings: no laptop address.', last: null };
-  const state = connected === null ? 'connecting…' : connected ? 'on' : 'laptop not answering';
-  return { text: `Camera warnings: ${state}.${last ? ` Last: ${last.speech}` : ''}`, last };
+  if (!enabled) return { text: '', last: null, lastAtMs: null, link: 'off' };
+  if (!LAPTOP_URL) return { text: 'Camera warnings: no laptop address.', last: null, lastAtMs: null, link: 'no-laptop' };
+  const link = connected === null ? 'connecting' : !connected ? 'no-laptop' : cameraMissing ? 'no-camera' : 'on';
+  const state = { connecting: 'connecting…', on: 'on', 'no-camera': 'laptop has no camera picture', 'no-laptop': 'laptop not answering' }[link];
+  return {
+    link,
+    text: `Camera warnings: ${state}.${last ? ` Last: ${last.cue.speech}` : ''}`,
+    last: last?.cue ?? null,
+    lastAtMs: last?.atMs ?? null,
+  };
 }

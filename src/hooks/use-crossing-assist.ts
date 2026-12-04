@@ -5,6 +5,7 @@ import * as Speech from 'expo-speech';
 import { useEffect, useRef, useState } from 'react';
 
 import { deliver } from '@/hooks/use-veer';
+import { sendWrist } from '@/hooks/use-wrist';
 import { CrossingAnnouncer } from '@/lib/routing/crossing-announce';
 import { ARM_RADIUS_M, nearestCrossing } from '@/lib/routing/plan';
 import type { PlannedRoute } from '@/lib/routing/types';
@@ -19,6 +20,8 @@ export type CrossingAssistStatus = {
   /** 'off' while disabled or before the sensors start. */
   state: CrossingState | 'off';
   lastCue: VeerCue | null;
+  /** Phone clock (ms) when `lastCue` was given. */
+  lastCueAtMs: number | null;
   /** True when following a route's crossings (GPS working); false when any stop arms it. */
   routeAware: boolean;
   /** Metres to the nearest crossing on the route, when route-aware. */
@@ -47,6 +50,7 @@ export function useCrossingAssist(
   const [status, setStatus] = useState<CrossingAssistStatus>({
     state: 'off',
     lastCue: null,
+    lastCueAtMs: null,
     routeAware: false,
     nearestCrossingM: null,
     error: null,
@@ -104,16 +108,17 @@ export function useCrossingAssist(
             if (event.type === 'start') {
               onStart(event.chained);
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+              sendWrist('crossing');
               Speech.speak('Crossing.', { rate: 1.05 });
             } else if (event.type === 'cue') {
               void deliver(event.cue);
-              setStatus((s) => ({ ...s, lastCue: event.cue }));
+              setStatus((s) => ({ ...s, lastCue: event.cue, lastCueAtMs: Date.now() }));
             }
           }
           if (assist.current.state !== before) setStatus((s) => ({ ...s, state: assist.current.state }));
         }),
       );
-      setStatus((s) => ({ ...s, state: assist.current.state, lastCue: null, error: null }));
+      setStatus((s) => ({ ...s, state: assist.current.state, lastCue: null, lastCueAtMs: null, error: null }));
 
       // Route-aware arming: only near the route's crossings, while GPS works.
       if (!crossings || crossings.length === 0) return;
