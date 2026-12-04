@@ -12,9 +12,11 @@ Choosing, most urgent first (only the winner is cued):
 
 The same cue is held for ``HOLD_SECONDS``. During a hold only a strictly more urgent cue
 may interrupt, and that includes the same cue getting nearer ("near" to "very near"), so
-something closing in is warned again instead of swallowed by the hold. While the camera is still (``still``: the picture has not changed since the
-last depth cue) the same depth cue is not repeated, so a camera resting on a desk or a
-walker standing at a wall hears it once. The policy never says the path is clear.
+something closing in is warned again instead of swallowed by the hold.
+
+While the camera is still (``still``: the picture has not changed since the last cue) the same cue is not repeated, so a camera resting on a desk or a walker standing
+at a wall hears it once. That covers named obstacles too: on 2026-12-04 a still camera
+repeated a misread "Vehicle ahead" ten times in two minutes. The policy never says the path is clear.
 """
 
 from __future__ import annotations
@@ -84,7 +86,7 @@ class PolicyState:
     key: tuple[str, str | None, str | None] | None = None
     priority: int = 0
     hold_until: float = 0.0
-    # The depth cue last spoken while the camera has stayed still since (see ``still``).
+    # The cue last spoken while the camera has stayed still since (see ``still``).
     spoken_still: tuple[str, str | None, str | None] | None = None
 
 
@@ -102,7 +104,7 @@ def decide(
     still: bool = False,
     looming: LoomingFinding | None = None,
 ) -> tuple[Cue, PolicyState]:
-    """``still``: the camera's view has not changed since the last depth cue was spoken.
+    """``still``: the camera's view has not changed since the last cue was spoken.
     ``looming``: the middle of the view is closing in fast (``looming.py``)."""
     if not still and state.spoken_still is not None:
         state = replace(state, spoken_still=None)
@@ -113,12 +115,12 @@ def decide(
 
     priority = urgency(candidate)
     key = (candidate.reason, candidate.class_name, candidate.side)
-    if candidate.source == "depth" and still and key == state.spoken_still:
+    if still and key == state.spoken_still:
         return quiet("holding", candidate.side, candidate.class_name), state
     holding = now < state.hold_until
     if holding and priority <= state.priority:
         return quiet("holding", candidate.side, candidate.class_name), state
-    spoken_still = key if candidate.source == "depth" else state.spoken_still
+    spoken_still = key
     return candidate, PolicyState(
         key=key, priority=priority, hold_until=now + HOLD_SECONDS, spoken_still=spoken_still
     )

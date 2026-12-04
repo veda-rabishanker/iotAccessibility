@@ -108,3 +108,22 @@ def test_ground_hidden_by_a_detected_person_gives_no_depth_finding():
     depth[30:, 30:130] = 0.9  # person, near, from mid-frame to the bottom
     box = Box("person", 2, 0.9, 30, 30, 130, 120)
     assert analyse(depth, [box], W, H) is None
+
+
+def test_dim_bottom_of_frame_is_not_floor_so_nothing_is_said():
+    """Camera tilted or pointed at the walker: the bottom of the frame is far, not floor.
+    2026-12-04: these frames gave most of the false "High obstacle ahead" warnings."""
+    depth = np.full((H, W), 0.3)
+    depth[100:, :] = 0.2  # "floor" as dim as the rest
+    depth[5:45, 55:105] = 0.35  # a bit nearer: once 1.3x a dim floor was enough
+    assert analyse(depth, [], W, H) is None
+
+
+def test_head_needs_a_real_margin_over_the_floor():
+    depth = _ground_ramp() * 0.5  # floor ahead ~0.47
+    depth[50:75, 0:25] = 1.0  # something near off to the side pins the 0..1 scale
+    depth[5:45, 55:105] = 0.62  # 1.3x the floor, but only 0.15 nearer
+    assert analyse(depth, [], W, H) is None
+    depth[5:45, 55:105] = 0.75  # 0.28 nearer: something hanging close
+    finding = analyse(depth, [], W, H)
+    assert finding is not None and finding.kind == "head"

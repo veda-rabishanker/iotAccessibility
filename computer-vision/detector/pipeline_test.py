@@ -119,3 +119,22 @@ class _NoThread:
 
     def start(self) -> None:
         pass
+
+
+def test_a_spoken_cue_stays_published_long_enough_for_the_phone():
+    """The next pass used to replace it at once with a quiet "holding" cue, so the phone,
+    polling every 0.4 s, missed about half the warnings."""
+    import time
+
+    from policy import Cue, quiet
+
+    p = Pipeline()
+    spoken = Cue(kind="obstacle", speech="Person ahead. Keep right.", reason="pass", side="center",
+                 class_name="person", timestamp=time.time())
+    with p._lock:
+        p._store_cue(spoken)
+        p._store_cue(quiet("holding", "center", "person"))
+        assert p._cue.kind == "obstacle"
+        p._cue = spoken.__class__(**{**spoken.__dict__, "timestamp": time.time() - 2.0})
+        p._store_cue(quiet("clear"))
+        assert p._cue.kind == "quiet"

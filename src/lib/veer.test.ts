@@ -482,3 +482,37 @@ test('not chained: after a crossing, walking on along the sidewalk starts nothin
   ]).flatMap((s) => assist.update(s.t, s.rate, s.heading));
   assert.equal(ev.filter((e) => e.type === 'start').length, 1);
 });
+
+/** Like `events`, also feeding the accelerometer: 1 g, plus a step peak every 0.5 s when `stepping`. */
+function eventsWithSteps(samples: { t: number; rate: number; heading: number }[], stepping: (t: number) => boolean): CrossingEvent[] {
+  const assist = new CrossingAssist();
+  return samples.flatMap((s) => {
+    const peak = stepping(s.t) && s.t % 0.5 < 0.08;
+    assist.updateAccel(s.t, peak ? 1.3 : 0.98);
+    return assist.update(s.t, s.rate, s.heading);
+  });
+}
+
+test('crossing: a phone turned over in the hand (gyro busy, no steps) is not a crossing', () => {
+  const ev = eventsWithSteps(
+    day([
+      { seconds: 4, kind: 'stand', heading: straight(0) },
+      { seconds: 10, kind: 'walk', heading: (t) => 3 * t }, // gyro looks like walking and drifting
+    ]),
+    () => false,
+  );
+  assert.equal(ev.filter((e) => e.type === 'start' || e.type === 'cue').length, 0);
+});
+
+test('crossing: with real steps it starts and cues as before', () => {
+  const ev = eventsWithSteps(
+    day([
+      { seconds: 4, kind: 'stand', heading: straight(0) },
+      { seconds: 3, kind: 'walk', heading: straight(0) },
+      { seconds: 10, kind: 'walk', heading: (t) => 3 * t },
+    ]),
+    (t) => t >= 4,
+  );
+  assert.ok(ev.some((e) => e.type === 'start'));
+  assert.ok(ev.some((e) => e.type === 'cue'));
+});

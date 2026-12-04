@@ -242,3 +242,12 @@ test('approaching getting very near interrupts the hold', () => {
   assert.equal(cue.kind, 'obstacle');
   assert.equal(cue.distance, 'very near');
 });
+
+test('a still camera hears a named obstacle once', () => {
+  const [first, s1] = call([CENTER_VEHICLE], 0, INITIAL_POLICY_STATE, { still: false });
+  assert.equal(first.kind, 'obstacle');
+  const [again, s2] = call([CENTER_VEHICLE], 5, s1, { still: true });
+  assert.equal(again.kind, 'quiet');
+  const [moved] = call([CENTER_VEHICLE], 6, s2, { still: false });
+  assert.equal(moved.kind, 'obstacle');
+});

@@ -319,3 +319,13 @@ def test_policy_never_speaks_the_word_clear():
     for scene in scenes:
         cue, _ = call(scene, 0.0)
         assert "clear" not in cue.speech.lower()
+
+
+def test_still_camera_hears_a_named_obstacle_once():
+    """A misread "Vehicle ahead" repeated ten times from a camera sitting still (2026-12-04)."""
+    first, state = call([CENTER_VEHICLE], 0.0, still=False)
+    assert first.kind == "obstacle"
+    again, state = call([CENTER_VEHICLE], 5.0, state, still=True)
+    assert again.kind == "quiet"
+    moved, _ = call([CENTER_VEHICLE], 6.0, state, still=False)
+    assert moved.kind == "obstacle"

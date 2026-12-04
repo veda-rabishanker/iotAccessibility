@@ -13,6 +13,7 @@ Nothing here raises on a missing camera or missing weights; the cue says why it 
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -51,6 +52,16 @@ DEPTH_STALE_SECONDS = 0.8
 # (motion.THUMB, 0-255) below this since the last depth cue. JPEG noise on a still ESP32 view
 # is ~1; a step is >>10.
 STILL_DIFF = 6.0
+# An abrupt change of the whole view between passes (same 40x30 thumbnails): a hand or face
+# entering or leaving, the camera knocked. Depth results from before it are dropped, so a
+# hand low in the frame (which looks like a drop-off: near bottom, far above) cannot confirm
+# a "Drop ahead" that arrives after the hand has gone (seen 2026-12-04).
+SCENE_CUT_DIFF = 30.0
+# Set STRIDER_RECORD_DIR to save every analysed frame (grey 320x240 JPEG, named by
+# monotonic ms) and a cues.csv of what was decided, for tuning on a real walk.
+RECORD_DIR = os.environ.get("STRIDER_RECORD_DIR")
+# How long a spoken cue stays on /api/cue: over two of the phone's 0.4 s polls.
+PUBLISH_KEEP_SECONDS = 1.2
 STALL_FAILED_READS = 8
 MODES = ("general", "crosswalk", "depth")
 OVERLAYS = ("boxes", "depth")
@@ -181,6 +192,11 @@ class Pipeline:
         self._depth_finding: DepthFinding | None = None
         self._depth_time = 0.0
         self._depth_confirm = ConfirmState()
+        self._scene_cut = 0.0  # monotonic time of the last abrupt change of view
+        self._prev_thumb: np.ndarray | None = None
+        self._record = Path(RECORD_DIR) if RECORD_DIR else None
+        if self._record:
+            self._record.mkdir(parents=True, exist_ok=True)
         self._log = EvalLog()
 
     # ---- control -------------------------------------------------------
@@ -400,6 +416,7 @@ class Pipeline:
                 self._stop.wait(remaining)
 
     def _depth_once(self) -> None:
+        started = time.monotonic()
         with self._lock:
             frame = self._frame
             boxes = list(self._boxes)
@@ -418,6 +435,8 @@ class Pipeline:
         finding = analyse(closeness, boxes, frame.shape[1], frame.shape[0])
         ms = int(round((time.monotonic() - t0) * 1000))
         with self._lock:
+            if self._scene_cut >= started:
+                return  # the view changed abruptly while this pass ran: its picture is gone
             confirmed, self._depth_confirm = confirm(finding, self._depth_confirm)
             self._depth_finding = confirmed
             self._depth_map = closeness
@@ -465,6 +484,12 @@ class Pipeline:
             self._publish(quiet("unsteady"), 0, frame, [])
             return
         thumb = _thumbnail(gray)
+        if self._prev_thumb is not None and _view_diff(thumb, self._prev_thumb) > SCENE_CUT_DIFF:
+            with self._lock:
+                self._scene_cut = time.monotonic()
+                self._depth_finding = None
+                self._depth_confirm = ConfirmState()
+        self._prev_thumb = thumb
         if not spec.usable():
             self._publish(quiet("model-missing"), 0, frame, [])
             return
@@ -497,20 +522,39 @@ class Pipeline:
                 tracks, depth, frame.shape[1], frame.shape[0], now, self._policy_state, still=still,
                 looming=looming,
             )
-            if cue.kind == "obstacle" and cue.source == "depth":
+            if cue.kind == "obstacle":
                 self._still_ref = thumb
             self._boxes = boxes
             # For the map bridge: a tuple of frozen boxes, no frame copy, nothing heavy here.
             self._detections_seq += 1
             self._detections.append(Detections(self._detections_seq, now,
                                                (frame.shape[1], frame.shape[0]), tuple(boxes)))
+        if self._record:
+            ms = int(now * 1000)
+            cv2.imwrite(str(self._record / f"{ms}.jpg"), cv2.resize(gray, (320, 240), interpolation=cv2.INTER_AREA))
+            with open(self._record / "cues.csv", "a", encoding="utf-8") as f:
+                f.write(f"{ms},{cue.kind},{cue.reason},{cue.source},{cue.distance},{cue.speech}\n")
         self._publish(cue, inference_ms, frame, boxes)
 
     # ---- publish -------------------------------------------------------
 
     def _store_cue(self, cue: Cue) -> None:
-        """Apply hold memory and set the published cue. Caller holds ``_lock``."""
+        """Apply hold memory and set the published cue. Caller holds ``_lock``.
+
+        A spoken cue stays published for ``PUBLISH_KEEP_SECONDS`` (unless a newer one replaces
+        it). The next pass is only ~0.1-0.3 s later, and it used to replace the cue with a quiet
+        "holding" one the phone ignores, so the phone (polling every 0.4 s) missed about half
+        the warnings (found 2026-12-04). The phone speaks each timestamp once, so no repeats.
+        """
         published, self._last_obstacle = apply_hold_memory(cue, self._last_obstacle)
+        current = self._cue
+        if (
+            published.kind != "obstacle"
+            and current is not None
+            and current.kind == "obstacle"
+            and time.time() - current.timestamp < PUBLISH_KEEP_SECONDS
+        ):
+            return
         self._cue = published
 
     def _publish(self, cue: Cue, inference_ms: int, frame: np.ndarray | None, boxes: list[Box]) -> None:

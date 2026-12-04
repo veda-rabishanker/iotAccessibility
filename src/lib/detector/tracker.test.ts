@@ -70,8 +70,11 @@ test('a different class in the same place continues the track and keeps moving',
   const chair: Box = { ...person(100, 200, 200, 400), className: 'chair', mover: false };
   const views = tracker.update([chair], 0.125);
   assert.equal(views[0].hits, 2);
-  assert.equal(views[0].box.className, 'chair');
+  assert.equal(views[0].box.className, 'person'); // one misnaming does not rename it
   assert.equal(views[0].box.mover, true);
+  const again = tracker.update([chair], 0.25);
+  assert.equal(again[0].box.className, 'chair');
+  assert.equal(again[0].box.mover, true);
 });
 
 test('jittery box of a still person is not approaching', () => {

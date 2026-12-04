@@ -417,6 +417,12 @@ export class CrossingAssist {
   private chainUntil = -Infinity;
   private chainBuf: { t: number; h: number }[] = [];
   private offsets: { t: number; off: number }[] = [];
+  /** Step times from the accelerometer (`updateAccel`). Once it has been fed, "moving" also
+   * needs real steps, so turning the phone over in a hand is not walking (2026-12-04: veer
+   * cues while standing still, phone in hand). Without it (tests, old callers), gyro only. */
+  private steps: number[] = [];
+  private accelSeen = false;
+  private stepArmed = true;
   private readonly o: Required<Omit<CrossingAssistOptions, 'drift'>>;
 
   constructor(options: CrossingAssistOptions = {}) {
@@ -434,6 +440,10 @@ export class CrossingAssist {
       chainWithinS: options.chainWithinS ?? 20,
       chainSteadyS: options.chainSteadyS ?? 2.2,
       chainSteadyDeg: options.chainSteadyDeg ?? 6,
+      stepHighG: options.stepHighG ?? 1.12,
+      stepLowG: options.stepLowG ?? 1.0,
+      stepWindowS: options.stepWindowS ?? 1.5,
+      minSteps: options.minSteps ?? 2,
     };
     this.monitor = new DriftMonitor(options.drift);
   }
@@ -443,13 +453,32 @@ export class CrossingAssist {
     this.monitor.speedMps = v !== null && v >= 0.4 && v <= 2.2 ? v : this.monitor.o.speedMps;
   }
 
+  /** Feed every accelerometer sample: `t` on the same clock as `update`, `magG` the
+   * magnitude in g (1 at rest). A step is a rise above `stepHighG` after a dip below `stepLowG`. */
+  updateAccel(t: number, magG: number): void {
+    this.accelSeen = true;
+    if (this.stepArmed && magG > this.o.stepHighG) {
+      this.steps.push(t);
+      this.stepArmed = false;
+    } else if (!this.stepArmed && magG < this.o.stepLowG) {
+      this.stepArmed = true;
+    }
+    while (this.steps.length > 0 && this.steps[0] < t - 3) this.steps.shift();
+  }
+
+  /** Walking by the accelerometer: at least `minSteps` steps in the last `stepWindowS`. */
+  private stepping(t: number): boolean {
+    if (!this.accelSeen) return true;
+    return this.steps.filter((s) => s >= t - this.o.stepWindowS).length >= this.o.minSteps;
+  }
+
   update(t: number, rate: number, heading: number): CrossingEvent[] {
     const dt = this.lastT === null ? 0 : Math.max(0, Math.min(0.25, t - this.lastT));
     this.lastT = t;
     // Smoothed activity: a walking leg's gyro dips briefly mid-stride; standing stays low.
     this.activity += dt === 0 ? rate : (dt / (this.o.activityTauS + dt)) * (rate - this.activity);
     const still = this.activity < this.o.stillActivity;
-    const moving = this.activity > this.o.moveActivity;
+    const moving = this.activity > this.o.moveActivity && this.stepping(t);
 
     if (still) {
       if (this.stillSince === null) this.stillSince = t;
@@ -508,6 +537,10 @@ export class CrossingAssist {
 
   private crossing(t: number, heading: number, stillFor: number): CrossingEvent[] {
     if (stillFor >= this.o.stopEndS) return this.end(t, 'stopped', 'standing');
+    // No steps for a while: stopped, whatever the gyro says (a phone turned in the hand).
+    if (this.accelSeen && !this.stepping(t) && t - this.crossStart > this.o.stepWindowS) {
+      return this.end(t, 'stopped', 'standing');
+    }
     if (t - this.crossStart > this.o.maxCrossS) return this.end(t, 'timeout', 'walking');
     const cue = this.monitor.update(t, heading);
     const off = this.monitor.offsetDeg() ?? 0;
@@ -552,5 +585,11 @@ export type CrossingAssistOptions = {
   chainSteadyS?: number;
   /** ...to within this many degrees between its two halves. */
   chainSteadyDeg?: number;
+  /** Step detection (only once `updateAccel` is fed): peak above / dip below, in g. */
+  stepHighG?: number;
+  stepLowG?: number;
+  /** At least `minSteps` steps within `stepWindowS` counts as walking. */
+  stepWindowS?: number;
+  minSteps?: number;
   drift?: DriftOptions;
 };

@@ -38,11 +38,20 @@ DROP_STRIPS = 5
 # 1.3x the floor's is nearer than ~1.5 m; 1.0x is at least as near as the floor itself.
 HEAD_RATIO = 1.3
 PATH_RATIO = 1.0
+# ...and at least this much nearer on the 0..1 scale. With a dim "floor" (0.1-0.2) the ratio
+# alone was a bar any noise cleared: 2026-12-04 walk, 40 head warnings -> 9 on its frames.
+HEAD_MARGIN = 0.2
+PATH_MARGIN = 0.1
 # A drop: the next band of ground is under 40% as close, across 4 of 5 strips.
 DROP_RATIO = 0.6
 DROP_STRIP_SHARE = 0.8
 MIN_REGION_SHARE = 0.25
-GROUND_MIN = 0.15
+# For an upright chest camera the floor just ahead is among the nearest things in view. Below
+# this the bottom of the frame is not floor (camera tilted, sideways, pointed at the walker,
+# a long hallway): there is nothing trustworthy to compare with, so say nothing.
+GROUND_MIN = 0.4
+# The drop scan's own floor: a band dimmer than this is no longer ground (unchanged).
+DROP_GROUND_MIN = 0.15
 GROUND_COVERED_MAX = 0.5
 # About 0.75 s at the 4 Hz depth rate; two passes let single-frame noise through indoors.
 CONFIRM_PASSES = 3
@@ -87,7 +96,7 @@ def analyse(
         # No near ground in view (camera pointed up or lens blocked): nothing to compare.
         return None
 
-    head = _near_share(depth, explained, HEAD_Y, ground * HEAD_RATIO)
+    head = _near_share(depth, explained, HEAD_Y, max(ground * HEAD_RATIO, ground + HEAD_MARGIN))
     if head >= MIN_REGION_SHARE:
         return DepthFinding("head", min(1.0, head))
 
@@ -95,7 +104,7 @@ def analyse(
     if drop is not None:
         return DepthFinding("drop", drop)
 
-    path = _near_share(depth, explained, PATH_Y, ground * PATH_RATIO)
+    path = _near_share(depth, explained, PATH_Y, max(ground * PATH_RATIO, ground + PATH_MARGIN))
     if path >= MIN_REGION_SHARE:
         return DepthFinding("path", min(1.0, path))
     return None
@@ -160,7 +169,7 @@ def _drop_strength(depth: np.ndarray) -> float | None:
         # object standing on the ground, which is the ``path`` check's job.
         ratios = []
         for i in range(len(values) - 1):
-            if values[i] <= GROUND_MIN:
+            if values[i] <= DROP_GROUND_MIN:
                 break
             if max(values[: i + 1]) > values[0] * 1.1:
                 break

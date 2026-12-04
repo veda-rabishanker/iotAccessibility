@@ -69,10 +69,19 @@ def test_different_class_in_the_same_place_continues_the_track():
     assert views[0].confirmed
 
 
-def test_misnamed_person_keeps_moving():
+def test_one_misnaming_does_not_rename_a_person():
     tracker = Tracker()
     tracker.update([_person(100, 200, 200, 400)], 0.0)
     views = tracker.update([Box("chair", 2, 0.9, 100, 200, 200, 400)], 0.125)
+    assert views[0].box.class_name == "person"
+    assert views[0].box.mover
+
+
+def test_a_misnamed_person_keeps_moving_even_when_renamed():
+    tracker = Tracker()
+    tracker.update([_person(100, 200, 200, 400)], 0.0)
+    tracker.update([Box("chair", 2, 0.9, 100, 200, 200, 400)], 0.125)
+    views = tracker.update([Box("chair", 2, 0.9, 100, 200, 200, 400)], 0.25)
     assert views[0].box.class_name == "chair"
     assert views[0].box.mover
 
@@ -142,3 +151,19 @@ def test_full_score_box_wins_over_a_low_one_for_the_same_track():
     tracker.update([_pole(300, 0.6)], 0.0)
     views = tracker.update([_pole(302, 0.7)], 0.125, low=[_pole(300, 0.25)])
     assert len(views) == 1 and views[0].box.confidence == 0.7
+
+
+def test_a_track_keeps_the_name_it_was_given_most():
+    """person, chair, person, chair(weak): still a person."""
+    tracker = Tracker()
+    boxes = [
+        _person(100, 200, 200, 400),
+        Box("chair", 2, 0.5, 100, 200, 200, 400),
+        _person(100, 200, 200, 400),
+        Box("chair", 2, 0.5, 100, 200, 200, 400),
+    ]
+    views = []
+    for step, box in enumerate(boxes):
+        views = tracker.update([box], step * 0.125)
+    assert views[0].box.class_name == "person"
+    assert views[0].box.mover

@@ -98,7 +98,11 @@ export function useCrossingAssist(
       Gyroscope.setUpdateInterval(SENSOR_INTERVAL_MS);
       Accelerometer.setUpdateInterval(SENSOR_INTERVAL_MS);
       subscriptions.push(
-        Accelerometer.addListener((m) => tracker.current.updateAccel(m.timestamp, m)),
+        Accelerometer.addListener((m) => {
+          tracker.current.updateAccel(m.timestamp, m);
+          // Steps, so a phone turned over in the hand is not taken for walking.
+          if (startT.current !== null) assist.current.updateAccel(m.timestamp - startT.current, Math.hypot(m.x, m.y, m.z));
+        }),
         Gyroscope.addListener((m) => {
           if (startT.current === null) startT.current = m.timestamp;
           const t = m.timestamp - startT.current;

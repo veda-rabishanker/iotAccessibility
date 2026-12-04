@@ -52,7 +52,31 @@ type Track = {
   hits: number;
   lastSeen: number;
   history: [number, number][];
+  /** Name votes: summed confidence per class, and that class's latest box (rank, mover). */
+  votes: Map<string, number>;
+  byClass: Map<string, Box>;
 };
+
+function see(track: Track, box: Box): void {
+  track.votes.set(box.className, (track.votes.get(box.className) ?? 0) + box.confidence);
+  track.byClass.set(box.className, box);
+}
+
+/** The latest box, named by the vote (the live model flips names; the most-given wins). */
+function namedBox(track: Track): Box {
+  let name = track.box.className;
+  let best = -Infinity;
+  // Map keeps insertion order, like Python's dict: max() keeps the first of equals.
+  for (const [c, v] of track.votes) {
+    if (v > best) {
+      best = v;
+      name = c;
+    }
+  }
+  if (name === track.box.className) return track.box;
+  const named = track.byClass.get(name) as Box;
+  return { ...track.box, className: name, rank: named.rank, mover: track.box.mover || named.mover };
+}
 
 export class Tracker {
   private tracks: Track[] = [];
@@ -82,7 +106,9 @@ export class Tracker {
 
     boxes.forEach((box, bi) => {
       if (usedBoxes.has(bi)) return;
-      this.tracks.push({ trackId: this.nextId, box, hits: 1, lastSeen: now, history: [[now, height(box)]] });
+      const track: Track = { trackId: this.nextId, box, hits: 1, lastSeen: now, history: [[now, height(box)]], votes: new Map(), byClass: new Map() };
+      see(track, box);
+      this.tracks.push(track);
       this.nextId += 1;
     });
 
@@ -93,7 +119,7 @@ export class Tracker {
       const [approaching, seconds] = approach(track.history, now);
       views.push({
         trackId: track.trackId,
-        box: track.box,
+        box: namedBox(track),
         hits: track.hits,
         approaching,
         secondsToContact: seconds,
@@ -128,6 +154,7 @@ export class Tracker {
       let box = boxes[bi];
       if (track.box.mover && !box.mover) box = { ...box, mover: true }; // a person misread as a chair still moves
       track.box = box;
+      see(track, box);
       track.hits += 1;
       track.lastSeen = now;
       track.history.push([now, height(boxes[bi])]);

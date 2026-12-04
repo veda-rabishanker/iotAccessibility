@@ -31,10 +31,16 @@ export const DROP_BANDS = 8;
 export const DROP_STRIPS = 5;
 export const HEAD_RATIO = 1.3;
 export const PATH_RATIO = 1.0;
+/** ...and at least this much nearer on the 0..1 scale (see corridor.py). */
+export const HEAD_MARGIN = 0.2;
+export const PATH_MARGIN = 0.1;
 export const DROP_RATIO = 0.6;
 export const DROP_STRIP_SHARE = 0.8;
 export const MIN_REGION_SHARE = 0.25;
-export const GROUND_MIN = 0.15;
+/** Below this the bottom of the frame is not floor: say nothing (see corridor.py). */
+export const GROUND_MIN = 0.4;
+/** The drop scan's own floor (unchanged). */
+export const DROP_GROUND_MIN = 0.15;
 export const GROUND_COVERED_MAX = 0.5;
 export const CONFIRM_PASSES = 3;
 
@@ -153,7 +159,7 @@ function dropStrength(depth: Float32Array, w: number, h: number): number | null 
     // fall after a rise is the top edge of an object standing on the ground (the path check).
     const ratios: number[] = [];
     for (let i = 0; i < values.length - 1; i++) {
-      if (values[i] <= GROUND_MIN) break;
+      if (values[i] <= DROP_GROUND_MIN) break;
       if (Math.max(...values.slice(0, i + 1)) > values[0] * 1.1) break;
       ratios.push(values[i + 1] / values[i]);
     }
@@ -186,13 +192,13 @@ export function analyse(closeness: DepthMap, boxes: readonly Box[], frameWidth: 
   // No near ground in view (camera pointed up or lens blocked): nothing to compare.
   if (!(ground >= GROUND_MIN)) return null;
 
-  const head = nearShare(depth, explained, w, h, HEAD_Y, ground * HEAD_RATIO);
+  const head = nearShare(depth, explained, w, h, HEAD_Y, Math.max(ground * HEAD_RATIO, ground + HEAD_MARGIN));
   if (head >= MIN_REGION_SHARE) return { kind: 'head', strength: Math.min(1, head) };
 
   const drop = dropStrength(depth, w, h);
   if (drop !== null) return { kind: 'drop', strength: drop };
 
-  const path = nearShare(depth, explained, w, h, PATH_Y, ground * PATH_RATIO);
+  const path = nearShare(depth, explained, w, h, PATH_Y, Math.max(ground * PATH_RATIO, ground + PATH_MARGIN));
   if (path >= MIN_REGION_SHARE) return { kind: 'path', strength: Math.min(1, path) };
   return null;
 }

@@ -61,6 +61,24 @@ class _Track:
     hits: int
     last_seen: float
     history: list[tuple[float, float]] = field(default_factory=list)
+    # Name votes: summed confidence per class, and that class's latest box (rank, mover).
+    votes: dict[str, float] = field(default_factory=dict)
+    by_class: dict[str, Box] = field(default_factory=dict)
+
+    def see(self, box: Box) -> None:
+        self.votes[box.class_name] = self.votes.get(box.class_name, 0.0) + box.confidence
+        self.by_class[box.class_name] = box
+
+    def named_box(self) -> Box:
+        """The latest box, named by the vote: the live model often calls one thing "person",
+        then "chair", then "person"; the name it gave most (by confidence) wins."""
+        if not self.votes:
+            return self.box
+        name = max(self.votes, key=lambda c: self.votes[c])
+        if name == self.box.class_name:
+            return self.box
+        named = self.by_class[name]
+        return replace(self.box, class_name=name, rank=named.rank, mover=self.box.mover or named.mover)
 
 
 class Tracker:
@@ -94,15 +112,9 @@ class Tracker:
         for bi, box in enumerate(boxes):
             if bi in used_boxes:
                 continue
-            self._tracks.append(
-                _Track(
-                    track_id=self._next_id,
-                    box=box,
-                    hits=1,
-                    last_seen=now,
-                    history=[(now, _height(box))],
-                )
-            )
+            track = _Track(track_id=self._next_id, box=box, hits=1, last_seen=now, history=[(now, _height(box))])
+            track.see(box)
+            self._tracks.append(track)
             self._next_id += 1
 
         views: list[TrackView] = []
@@ -114,7 +126,7 @@ class Tracker:
             views.append(
                 TrackView(
                     track_id=track.track_id,
-                    box=track.box,
+                    box=track.named_box(),
                     hits=track.hits,
                     approaching=approaching,
                     seconds_to_contact=seconds,
@@ -147,6 +159,7 @@ class Tracker:
             if track.box.mover and not box.mover:
                 box = replace(box, mover=True)  # a person misread as a chair still moves
             track.box = box
+            track.see(box)
             track.hits += 1
             track.last_seen = now
             track.history.append((now, _height(boxes[bi])))

@@ -58,7 +58,7 @@ export type PolicyState = {
   key: Key | null;
   priority: number;
   holdUntil: number;
-  /** The depth cue last spoken while the camera has stayed still since. */
+  /** The cue last spoken while the camera has stayed still since (any source). */
   spokenStill: Key | null;
 };
 
@@ -87,14 +87,14 @@ export function decide(
 
   const priority = urgency(candidate);
   const key = keyOf(candidate);
-  if (candidate.source === 'depth' && still && key === state.spokenStill) {
+  if (still && key === state.spokenStill) {
     return [quiet('holding', candidate.side, candidate.className), state];
   }
   const holding = now < state.holdUntil;
   if (holding && priority <= state.priority) {
     return [quiet('holding', candidate.side, candidate.className), state];
   }
-  const spokenStill = candidate.source === 'depth' ? key : state.spokenStill;
+  const spokenStill = key;
   return [candidate, { key, priority, holdUntil: now + HOLD_SECONDS, spokenStill }];
 }
 

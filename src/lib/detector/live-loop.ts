@@ -112,7 +112,7 @@ export class LiveDetectorLoop {
       const depth = now - this.depthTime <= DEPTH_STALE_SECONDS ? this.depthFinding : null;
       const still = thumb !== null && this.stillRef !== null && viewDiff(thumb, this.stillRef) < STILL_DIFF;
       [cue, this.policy] = decide(tracks, depth, input.width, input.height, now, this.policy, still);
-      if (cue.kind === 'obstacle' && cue.source === 'depth' && thumb) this.stillRef = thumb;
+      if (cue.kind === 'obstacle' && thumb) this.stillRef = thumb;
       if (cue.kind === 'obstacle') cue = { ...cue, timestamp: wallS };
     } else {
       cue = quiet(input.kind);
