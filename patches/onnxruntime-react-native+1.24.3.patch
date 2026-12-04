@@ -1,0 +1,49 @@
+diff --git a/node_modules/onnxruntime-react-native/ios/OnnxruntimeModule.mm b/node_modules/onnxruntime-react-native/ios/OnnxruntimeModule.mm
+index 8155f92..d40e3e4 100644
+--- a/node_modules/onnxruntime-react-native/ios/OnnxruntimeModule.mm
++++ b/node_modules/onnxruntime-react-native/ios/OnnxruntimeModule.mm
+@@ -5,11 +5,18 @@
+ #include "JsiMain.h"
+ 
+ #import <Foundation/Foundation.h>
+-#import <React/RCTBridge+Private.h>
++#import <React/RCTBridgeProxy.h>
++#import <React/RCTBridgeProxy+Cxx.h>
+ #import <React/RCTUtils.h>
+ #import <ReactCommon/RCTTurboModule.h>
+ #import <jsi/jsi.h>
+ 
++// React Native 0.82+ removed RCTCxxBridge; legacy modules now get an RCTBridgeProxy,
++// which implements -runtime without declaring it in its public header.
++@interface RCTBridgeProxy (OnnxruntimeJsiRuntime)
++- (void*)runtime;
++@end
++
+ @implementation OnnxruntimeModule
+ 
+ @synthesize bridge = _bridge;
+@@ -27,17 +34,20 @@ - (void)setBridge:(RCTBridge*)bridge {
+  */
+ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(install) {
+   @try {
+-    RCTCxxBridge* cxxBridge = (RCTCxxBridge*)_bridge;
+-    if (cxxBridge == nil) {
++    RCTBridgeProxy* bridgeProxy = (RCTBridgeProxy*)_bridge;
++    if (bridgeProxy == nil) {
+       return @false;
+     }
+ 
+-    auto jsiRuntime = (facebook::jsi::Runtime*)cxxBridge.runtime;
++    auto jsiRuntime = (facebook::jsi::Runtime*)[bridgeProxy runtime];
+     if (jsiRuntime == nil) {
+       return @false;
+     }
+     auto& runtime = *jsiRuntime;
+-    auto jsiInvoker = _bridge.jsCallInvoker;
++    auto jsiInvoker = bridgeProxy.jsCallInvoker;
++    if (jsiInvoker == nullptr) {
++      return @false;
++    }
+ 
+     env = onnxruntimejsi::install(runtime, jsiInvoker);
+ 
