@@ -1,4 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
+import * as Speech from 'expo-speech';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -11,11 +12,12 @@ import { useCrossingAssist } from '@/hooks/use-crossing-assist';
 import { deliverLiveCue, useLiveCues } from '@/hooks/use-live-cues';
 import { useOnDeviceCues } from '@/hooks/use-on-device-cues';
 import { useRouteWarnings } from '@/hooks/use-route-warnings';
+import { useSessionReports } from '@/hooks/use-session-reports';
 import { useSightingBridge } from '@/hooks/use-sighting-bridge';
 import { useTurnGuide } from '@/hooks/use-turn-guide';
 import { deliver } from '@/hooks/use-veer';
 import { useWalkFix } from '@/hooks/use-walk-fix';
-import { useWristSession } from '@/hooks/use-wrist';
+import { sendWrist, useWristSession } from '@/hooks/use-wrist';
 import type { LiveCue } from '@/lib/live-cues';
 import { getLiveDetectorSource, type LiveDetectorSource } from '@/lib/live-detector-setting';
 import { getActiveRoute } from '@/lib/routing/active-route';
@@ -36,17 +38,41 @@ const MODE_TITLES: Record<string, string> = {
   crosswalk: 'Crosswalk assistance',
   depth: 'Depth perception',
 };
+/** How long "Added to Route Alerts" stays on screen (ms). */
+const REPORT_SHOW_MS = 6000;
 /** Design screen 16: said once under the title in crosswalk mode. */
 const CROSSWALK_NOTE = 'Strider helps you line up with a crosswalk. It does not say when it is safe to cross.';
 
+/** The crossing banner above the stage: where the walker is in a crossing. */
+type CrossingBanner = 'ahead' | 'curb' | 'crossing' | 'done';
+const BANNER_TEXT: Record<CrossingBanner, string> = {
+  ahead: 'Crossing ahead',
+  curb: 'At the curb: walk when ready',
+  crossing: 'Crossing: watching your direction',
+  done: 'Crossing complete',
+};
+/** "Crossing ahead" shows from this far before a crossing on the route (m), like the voice. */
+const BANNER_AHEAD_M = 25;
+
 /** Long-press the mascot (sighted presenter only; the stage is hidden from VoiceOver): plays a
- * short scripted run of real cues (voice, phone and wristband buzz, both indicators). */
-const DEMO_STEPS: { atMs: number; cue?: Omit<LiveCue, 'timestamp' | 'ageS'>; drift?: 'left' | 'right' }[] = [
-  { atMs: 0, cue: { speech: 'Chair right. Keep left.', reason: 'pass', side: 'right', className: 'chair', distance: 'near' } },
-  { atMs: 4000, drift: 'left' },
-  { atMs: 8000, cue: { speech: 'Person approaching.', reason: 'approaching', side: 'center', className: 'person', distance: 'very near' } },
-  { atMs: 12000, drift: 'right' },
-  { atMs: 16000, cue: { speech: 'Watch out, left.', reason: 'approaching', side: 'left', className: null, distance: 'near' } },
+ * scripted run with the same voice, buzzes, banner and indicators as the real thing. First a
+ * crosswalk (ahead, at the curb, crossing, drifting left then right, done), then a chair in
+ * the way, which goes on the community map like a real camera warning. */
+const DEMO_STEPS: {
+  atMs: number;
+  cue?: Omit<LiveCue, 'timestamp' | 'ageS'>;
+  drift?: 'left' | 'right';
+  banner?: CrossingBanner | null;
+  say?: string;
+}[] = [
+  { atMs: 0, banner: 'ahead', say: 'Crossing ahead.' },
+  { atMs: 3500, banner: 'curb', say: 'At the crossing.' },
+  { atMs: 7000, banner: 'crossing', say: 'Crossing.' },
+  { atMs: 10000, drift: 'left' },
+  { atMs: 14000, drift: 'right' },
+  { atMs: 18000, banner: 'done' },
+  { atMs: 21000, banner: null },
+  { atMs: 22000, cue: { speech: 'Chair ahead. Keep right.', reason: 'pass', side: 'center', className: 'chair', distance: 'near' } },
 ];
 
 function firstParam(value: string | string[] | undefined, fallback: string) {
@@ -109,12 +135,13 @@ export default function SessionScreen() {
   const wrist = useWristSession(walking);
 
   // Indicators: the newest cue from either source, shown for a few seconds.
-  const [demo, setDemo] = useState<{ cue: LiveCue | null; cueAtMs: number | null; drift: 'left' | 'right' | null; driftAtMs: number | null }>({
-    cue: null,
-    cueAtMs: null,
-    drift: null,
-    driftAtMs: null,
-  });
+  const [demo, setDemo] = useState<{
+    cue: LiveCue | null;
+    cueAtMs: number | null;
+    drift: 'left' | 'right' | null;
+    driftAtMs: number | null;
+    banner: CrossingBanner | null;
+  }>({ cue: null, cueAtMs: null, drift: null, driftAtMs: null, banner: null });
   const cueSources: { cue: LiveCue | null; atMs: number | null }[] = [
     { cue: live.last, atMs: live.lastAtMs },
     { cue: onPhone.last, atMs: onPhone.spoken[0]?.atMs ?? null },
@@ -138,6 +165,26 @@ export default function SessionScreen() {
   const obstacle = walking ? obstacleIndicator(newestCue.cue, newestCue.atMs, now) : null;
   const veer = walking ? veerIndicator(newestDrift.side, newestDrift.atMs, now) : null;
 
+  // Camera warnings about things that stay put (a chair...) go on the shared map.
+  const report = useSessionReports(walking, newestCue.cue, newestCue.atMs, walkFix.fix);
+  const reportShown = walking && report.text !== null && report.atMs !== null && now - report.atMs < REPORT_SHOW_MS;
+  useEffect(() => {
+    if (report.atMs === null) return undefined;
+    const timer = setTimeout(() => setNowMs(Date.now()), Math.max(0, report.atMs + REPORT_SHOW_MS - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [report.atMs]);
+
+  // Crossing banner: the demo script's, else the real crossing help's.
+  const realBanner: CrossingBanner | null =
+    crossing.state === 'crossing'
+      ? 'crossing'
+      : crossing.state === 'standing'
+        ? 'curb'
+        : crossing.routeAware && crossing.nearestCrossingM !== null && crossing.nearestCrossingM <= BANNER_AHEAD_M
+          ? 'ahead'
+          : null;
+  const banner = walking ? (demo.banner ?? realBanner) : null;
+
   const demoTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   useEffect(() => () => demoTimers.current.forEach(clearTimeout), []);
   const runDemo = () => {
@@ -154,6 +201,12 @@ export default function SessionScreen() {
           void deliver({ t: at / 1000, side: step.drift, offByDeg: 15, speech: `Veering ${step.drift}.` });
           setDemo((d) => ({ ...d, drift: step.drift ?? null, driftAtMs: at }));
         }
+        if (step.banner !== undefined) {
+          const next = step.banner;
+          setDemo((d) => ({ ...d, banner: next }));
+          if (next === 'crossing') sendWrist('crossing');
+        }
+        if (step.say) Speech.speak(step.say, { rate: 1.05 });
         setNowMs(at);
       }, step.atMs),
     );
@@ -255,10 +308,26 @@ export default function SessionScreen() {
           ) : null}
         </View>
 
+        {banner ? (
+          <View accessible accessibilityLabel={BANNER_TEXT[banner]} style={[styles.banner, banner === 'done' && styles.bannerDone]}>
+            <View style={[styles.bannerDot, banner === 'done' && styles.bannerDotDone]} />
+            <Text allowFontScaling style={styles.bannerText}>
+              {BANNER_TEXT[banner]}
+            </Text>
+          </View>
+        ) : null}
+
         <Pressable accessible={false} delayLongPress={800} onLongPress={walking ? runDemo : undefined}>
           <SessionStage compact={largeText} obstacle={obstacle} state={stageState} veer={veer} />
         </Pressable>
         <IndicatorCaption obstacle={obstacle} veer={veer} />
+        {reportShown ? (
+          <View accessible style={[styles.reportChip, !report.ok && styles.reportChipBad]}>
+            <Text allowFontScaling style={styles.reportText}>
+              {report.text}
+            </Text>
+          </View>
+        ) : null}
 
         {details && phase !== 'completed' ? (
           <Text allowFontScaling style={styles.details}>
@@ -337,6 +406,33 @@ const styles = StyleSheet.create({
   title: { color: colors.text, fontSize: type.display, lineHeight: 38, fontWeight: '800' },
   subtitle: { color: colors.textSecondary, fontSize: type.body, lineHeight: 24 },
   caption: { color: colors.textSecondary, fontSize: type.caption, lineHeight: 22 },
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'center',
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 999,
+    backgroundColor: colors.warnSurface,
+    borderWidth: 2,
+    borderColor: colors.pause,
+  },
+  bannerDone: { backgroundColor: colors.card, borderColor: colors.primary },
+  bannerDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: colors.pause },
+  bannerDotDone: { backgroundColor: colors.primary },
+  bannerText: { color: colors.text, fontSize: type.body, fontWeight: '800', flexShrink: 1 },
+  reportChip: {
+    alignSelf: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 16,
+    backgroundColor: colors.card,
+    borderWidth: 2,
+    borderColor: colors.primary,
+  },
+  reportChipBad: { borderColor: colors.stop },
+  reportText: { color: colors.text, fontSize: type.caption, fontWeight: '700', textAlign: 'center' },
   details: { color: colors.textSecondary, fontSize: 15, lineHeight: 20, textAlign: 'center', opacity: 0.85 },
   dock: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.md },
   pauseGlyph: { flexDirection: 'row', alignItems: 'center', gap: 5 },
