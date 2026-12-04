@@ -78,17 +78,10 @@ export default function LoginScreen() {
 
   function unlock() {
     const generation = ++scanGeneration.current;
-    const attempt = attempts.current;
     setState('scanning');
     AccessibilityInfo.announceForAccessibility('Face ID scanning');
     setTimeout(() => {
       if (generation !== scanGeneration.current) return;
-      if (attempt === 0) {
-        attempts.current = 1;
-        setState('failed');
-        AccessibilityInfo.announceForAccessibility(FAILURE_MESSAGE);
-        return;
-      }
       AccessibilityInfo.announceForAccessibility('Signed in. Ready to walk.');
       void goOn();
     }, 900);

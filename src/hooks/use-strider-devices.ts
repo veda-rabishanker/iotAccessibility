@@ -119,3 +119,24 @@ export function useStriderDevices() {
 
   return { state, devices, search };
 }
+
+export type CameraStatus = 'searching' | 'connected' | 'missing';
+
+/** Whether a collar camera answers on the hotspot; checked on mount and every `everyMs`. */
+export function useCameraStatus(everyMs = 15_000): CameraStatus {
+  const [status, setStatus] = useState<CameraStatus>('searching');
+  useEffect(() => {
+    let cancelled = false;
+    const check = async () => {
+      const found = (await findStriderDevices()).some((d) => d.role === 'cam');
+      if (!cancelled) setStatus(found ? 'connected' : 'missing');
+    };
+    void check();
+    const timer = setInterval(check, everyMs);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [everyMs]);
+  return status;
+}

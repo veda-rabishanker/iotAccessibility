@@ -2,14 +2,15 @@ import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { ActionButton, BackButton, Card, Heading, LogoMark, Screen } from '@/components/strider-ui';
+import { ActionButton, BackButton, Card, Heading, Mascot, Screen } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
+import { useCameraStatus } from '@/hooks/use-strider-devices';
 import { getLiveDetectorSource, setLiveDetectorSource } from '@/lib/live-detector-setting';
 
+const CAMERA_STATUS = { searching: 'Looking…', connected: 'Connected', missing: 'Not found' } as const;
+
 export default function CameraScreen() {
-  const [status, setStatus] = useState('Connected');
-  const [aimResult, setAimResult] = useState<string | null>(null);
-  const [sharingEnabled, setSharingEnabled] = useState(false);
+  const camera = useCameraStatus(8000);
   // Live warnings from the laptop (default) or worked out on this phone (needs a development
   // build with the models; without them the session quietly uses the laptop).
   const [onPhone, setOnPhone] = useState(false);
@@ -26,41 +27,11 @@ export default function CameraScreen() {
     );
   };
 
-  const runAimCheck = () => {
-    AccessibilityInfo.announceForAccessibility('Checking aim');
-    setTimeout(() => {
-      setAimResult('Aim looks good');
-      AccessibilityInfo.announceForAccessibility('Aim looks good');
-    }, 700);
-  };
-
-  const toggleSharing = () => {
-    const next = !sharingEnabled;
-    setSharingEnabled(next);
-    AccessibilityInfo.announceForAccessibility(
-      next ? 'Obstacle sharing is on.' : 'Obstacle sharing is off. Local detection stays on.',
-    );
-  };
-
   const pairCamera = () => {
-    if (status === 'Pairing…') return;
     Alert.alert(
-      'Pair a different camera?',
-      'This uses a simulated camera in this prototype.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Start pairing',
-          onPress: () => {
-            setStatus('Pairing…');
-            AccessibilityInfo.announceForAccessibility('Pairing…');
-            setTimeout(() => {
-              setStatus('Connected');
-              AccessibilityInfo.announceForAccessibility('Camera connected');
-            }, 1000);
-          },
-        },
-      ],
+      'Pair a different camera',
+      'Turn on the new camera and wait 30 seconds. If it does not know your hotspot, it makes its own Wi-Fi, Strider-CAM: join it in Settings, then pick your hotspot on the page that opens. The camera then joins your hotspot by itself.',
+      [{ text: 'OK' }],
     );
   };
 
@@ -69,62 +40,21 @@ export default function CameraScreen() {
       <BackButton fallback="/home" />
       <Heading>Collar camera</Heading>
 
-      <Card style={styles.cameraHero}>
-        <LogoMark size={88} showSignal />
-      </Card>
-
       <Card style={styles.statusCard}>
-        <View style={styles.statusRow}>
+        <View style={styles.cameraHero}>
+          <Mascot height={110} dimmed={camera !== 'connected'} />
+        </View>
+        <View accessible accessibilityLabel={`Status: ${CAMERA_STATUS[camera]}.`} style={styles.statusRow}>
           <Text allowFontScaling style={styles.rowLabel}>Status</Text>
-          <Text allowFontScaling style={styles.statusValue}>{status}</Text>
+          <Text allowFontScaling style={[styles.statusValue, camera === 'missing' && styles.statusBad]}>{CAMERA_STATUS[camera]}</Text>
         </View>
-        <View style={styles.statusRow}>
-          <Text allowFontScaling style={styles.rowLabel}>Battery</Text>
-          <Text allowFontScaling style={styles.batteryValue}>82%</Text>
-        </View>
-        <View style={[styles.statusRow, styles.aimRow]}>
-          <Text allowFontScaling style={styles.rowLabel}>Aim check</Text>
-          <View style={styles.aimActions}>
-            {aimResult ? (
-              <Text allowFontScaling style={styles.aimResult}>{aimResult}</Text>
-            ) : null}
-            <ActionButton
-              label="Test now"
-              onPress={runAimCheck}
-              tone="outline"
-              style={styles.testButton}
-            />
-          </View>
-        </View>
-      </Card>
-
-      <Card style={styles.sharingCard}>
-        <View style={styles.sharingCopy}>
-          <Text allowFontScaling style={styles.sharingTitle}>
-            Share obstacles my{'\n'}camera finds
-          </Text>
-          <Text allowFontScaling style={styles.sharingCaption}>
-            Adds them to your route alerts.
-          </Text>
-        </View>
-        <Pressable
-          accessibilityRole="switch"
-          accessibilityLabel="Share obstacles my camera finds"
-          accessibilityState={{ checked: sharingEnabled }}
-          onPress={toggleSharing}
-          style={({ pressed }) => [
-            styles.switchTrack,
-            sharingEnabled && styles.switchTrackOn,
-            pressed && styles.pressed,
-          ]}>
-          {sharingEnabled ? (
-            <Text allowFontScaling style={styles.switchWordOn}>On</Text>
-          ) : null}
-          <View style={[styles.switchKnob, !sharingEnabled && styles.switchKnobOff]} />
-          {sharingEnabled ? null : (
-            <Text allowFontScaling style={styles.switchWordOff}>Off</Text>
-          )}
-        </Pressable>
+        <ActionButton
+          label="Check aim in live view"
+          accessibilityHint="Shows the collar camera video so a sighted helper can check where it points."
+          onPress={() => router.push('/live-view' as never)}
+          tone="outline"
+          style={styles.testButton}
+        />
       </Card>
 
       <Card style={styles.sharingCard}>
@@ -154,13 +84,6 @@ export default function CameraScreen() {
       </Card>
 
       <ActionButton
-        label="Live camera view"
-        accessibilityHint="Shows the collar camera video, for setup with a sighted helper."
-        onPress={() => router.push('/live-view' as never)}
-        tone="outline"
-        style={styles.footerButton}
-      />
-      <ActionButton
         label="Detection preview"
         accessibilityHint="Shows what this phone's obstacle detector sees, with boxes. For testing with a sighted helper."
         onPress={() => router.push('/detection-preview' as never)}
@@ -171,6 +94,13 @@ export default function CameraScreen() {
         label="Your height"
         accessibilityHint="Sets how high the collar camera sits, for distances to obstacles."
         onPress={() => router.push('/height' as never)}
+        tone="outline"
+        style={styles.footerButton}
+      />
+      <ActionButton
+        label="Wristband"
+        accessibilityHint="Finds the wrist vibration unit and lets you feel each pattern."
+        onPress={() => router.push('/wristband' as never)}
         tone="outline"
         style={styles.footerButton}
       />
@@ -200,16 +130,13 @@ export default function CameraScreen() {
 
 const styles = StyleSheet.create({
   cameraHero: {
-    minHeight: 112,
     alignItems: 'center',
     justifyContent: 'center',
-    borderColor: colors.primary,
-    borderWidth: 3,
-    paddingVertical: spacing.lg,
+    paddingTop: spacing.sm,
+    backgroundImage: 'radial-gradient(circle closest-side, rgba(60,235,215,0.30), transparent 74%)',
   },
   statusCard: {
-    padding: 0,
-    overflow: 'hidden',
+    gap: spacing.sm,
   },
   statusRow: {
     minHeight: 56,
@@ -219,18 +146,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
-    borderBottomColor: '#1E4A45',
-    borderBottomWidth: 1,
-  },
-  aimRow: {
-    minHeight: 76,
-    alignItems: 'center',
-    borderBottomWidth: 0,
-  },
-  aimActions: {
-    alignItems: 'flex-end',
-    gap: spacing.xs,
-    flexShrink: 0,
   },
   rowLabel: {
     color: colors.text,
@@ -242,16 +157,7 @@ const styles = StyleSheet.create({
     fontSize: type.body,
     fontWeight: '800',
   },
-  batteryValue: {
-    color: colors.text,
-    fontSize: type.body,
-    fontWeight: '800',
-  },
-  aimResult: {
-    color: colors.primary,
-    fontSize: type.caption,
-    fontWeight: '800',
-  },
+  statusBad: { color: colors.stop },
   testButton: {
     minHeight: 56,
     borderRadius: radii.md,

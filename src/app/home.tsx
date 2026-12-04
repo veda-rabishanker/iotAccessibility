@@ -1,9 +1,10 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
-import { ActionButton, Body, BottomTabs, Card, Heading, LogoMark, Screen } from '@/components/strider-ui';
-import { colors, radii, spacing, type } from '@/constants/strider-theme';
+import { ActionButton, BottomTabs, Heading, LogoMark, Mascot, Screen } from '@/components/strider-ui';
+import { colors, primaryGradient, spacing, type } from '@/constants/strider-theme';
+import { useCameraStatus } from '@/hooks/use-strider-devices';
 
 type GuidanceMode = 'general' | 'crosswalk' | 'depth';
 
@@ -13,110 +14,108 @@ const guidanceOptions: { id: GuidanceMode; title: string; detail: string }[] = [
   { id: 'depth', title: 'Depth perception', detail: 'Steps, curbs and drop-offs' },
 ];
 
+const CAMERA_TEXT = {
+  searching: { label: 'Looking for the camera…', spoken: 'Looking for the collar camera.' },
+  connected: { label: 'Camera connected', spoken: 'Collar camera connected.' },
+  missing: { label: 'Camera disconnected', spoken: 'Collar camera disconnected. Connect the camera to start.' },
+} as const;
+
+/** "Start session" without a route: live warnings and crossing help, no directions. */
+const FREE_WALK = 'Free walk';
+
 export default function HomeScreen() {
   const [selected, setSelected] = useState<GuidanceMode>('general');
   const selectedOption = guidanceOptions.find((option) => option.id === selected) ?? guidanceOptions[0];
+  const camera = useCameraStatus();
+  const { fontScale } = useWindowDimensions();
 
   return (
-    <Screen scroll={false} bottomInset={20}>
+    <Screen scroll bottomInset={20}>
       <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.brandRow}>
-        <LogoMark size={46} />
+        <LogoMark size={36} />
         <Text allowFontScaling style={styles.brand}>
           Strider
         </Text>
       </View>
 
-      <Heading style={styles.heading}>Ready to walk?</Heading>
+      <View style={styles.hero}>
+        <Heading style={styles.heading}>Ready to walk?</Heading>
+        {fontScale < 1.5 ? (
+          <View style={styles.heroArt}>
+            <View style={styles.heroGlow} />
+            <Mascot height={140} />
+          </View>
+        ) : null}
+      </View>
 
-      <Card style={styles.deviceCard}>
-        <View accessible accessibilityLabel="Collar camera. Connected, battery 82 percent." style={styles.deviceCopy}>
-          <Text allowFontScaling style={styles.cardTitle}>
-            Collar camera
-          </Text>
-          <Body style={styles.deviceStatus}>
-            Connected · battery{'\n'}82%
-          </Body>
-        </View>
-        <View style={styles.deviceActions}>
-          <ActionButton
-            label="Manage"
-            accessibilityHint="Opens camera settings"
-            onPress={() => router.push('/camera' as never)}
-            tone="outline"
-            style={styles.manageButton}
-          />
-          <ActionButton
-            label="Live view"
-            accessibilityHint="Shows the collar camera video, for setup with a sighted helper"
-            onPress={() => router.push('/live-view' as never)}
-            tone="outline"
-            style={styles.manageButton}
-          />
-        </View>
-      </Card>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={CAMERA_TEXT[camera].spoken}
+        accessibilityHint="Opens camera settings."
+        onPress={() => router.push('/camera' as never)}
+        style={({ pressed }) => [styles.chip, camera === 'missing' && styles.chipBad, pressed && styles.pressed]}>
+        <View style={[styles.chipDot, camera === 'missing' && styles.chipDotBad, camera === 'searching' && styles.chipDotWait]} />
+        <Text allowFontScaling style={styles.chipText}>
+          {CAMERA_TEXT[camera].label}
+        </Text>
+        <Text accessibilityElementsHidden style={styles.chev}>
+          ›
+        </Text>
+      </Pressable>
+      {camera === 'missing' ? (
+        <Text allowFontScaling style={styles.hint}>
+          Connect the camera to start.
+        </Text>
+      ) : null}
 
-      <View accessibilityRole="radiogroup" accessibilityLabel="Guidance mode" style={styles.guidanceList}>
-        {guidanceOptions.map((option, index) => {
+      <Text accessibilityRole="header" allowFontScaling style={styles.sectionLabel}>
+        Guidance mode
+      </Text>
+      <View accessibilityRole="radiogroup" accessibilityLabel="Guidance mode" style={styles.modes}>
+        {guidanceOptions.map((option) => {
           const isSelected = option.id === selected;
-          const isFirst = index === 0;
-          const isLast = index === guidanceOptions.length - 1;
-
           return (
-            <View key={option.id}>
-              {index > 0 ? (
-                <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.railJoin}>
-                  <View style={styles.railJoinLine} />
-                </View>
-              ) : null}
-              <Pressable
-                accessibilityRole="radio"
-                accessibilityLabel={`${option.title}. ${option.detail}. ${isSelected ? 'Selected' : 'Not selected'}.`}
-                accessibilityState={{ checked: isSelected }}
-                onPress={() => setSelected(option.id)}
-                style={({ pressed }) => [styles.guidanceRow, pressed && styles.pressed]}>
-                <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.railColumn}>
-                  <View style={[styles.railLine, isFirst && styles.railHidden]} />
-                  <View style={[styles.railNode, isSelected ? styles.railNodeFilled : styles.railNodeRing]} />
-                  <View style={[styles.railLine, isLast && styles.railHidden]} />
-                </View>
-                <View style={[styles.guidanceCard, isSelected && styles.guidanceSelected]}>
-                  <View style={[styles.optionIcon, isSelected && styles.optionIconSelected]}>
-                    <GuidanceIcon id={option.id} />
-                  </View>
-                  <View style={styles.optionCopy}>
-                    <Text allowFontScaling style={[styles.optionTitle, isSelected && styles.optionTitleSelected]}>
-                      {option.title}
-                    </Text>
-                    <Text allowFontScaling style={[styles.optionDetail, isSelected && styles.optionDetailSelected]}>
-                      {option.detail}
-                    </Text>
-                  </View>
-                  <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.selectionState}>
-                    <View style={[styles.statusCircle, isSelected && styles.statusCircleSelected]}>
-                      {isSelected ? <Text allowFontScaling style={styles.checkMark}>✓</Text> : null}
-                    </View>
-                    {isSelected ? (
-                      <Text allowFontScaling style={styles.selectedLabel}>
-                        Selected
-                      </Text>
-                    ) : null}
-                  </View>
-                </View>
-              </Pressable>
-            </View>
+            <Pressable
+              key={option.id}
+              accessibilityRole="radio"
+              accessibilityLabel={`${option.title}. ${option.detail}.`}
+              accessibilityState={{ checked: isSelected }}
+              onPress={() => setSelected(option.id)}
+              style={({ pressed }) => [styles.modeCard, isSelected && styles.modeSelected, pressed && styles.pressed]}>
+              <View style={[styles.tile, isSelected && styles.tileSelected]}>
+                <GuidanceIcon id={option.id} />
+              </View>
+              <View style={styles.modeCopy}>
+                <Text allowFontScaling style={[styles.modeTitle, isSelected && styles.inkText]}>
+                  {option.title}
+                </Text>
+                <Text allowFontScaling style={[styles.modeDetail, isSelected && styles.inkText]}>
+                  {option.detail}
+                </Text>
+              </View>
+              <View accessibilityElementsHidden style={[styles.radio, isSelected && styles.radioSelected]}>
+                {isSelected ? <Text style={styles.radioCheck}>✓</Text> : null}
+              </View>
+            </Pressable>
           );
         })}
       </View>
 
       <ActionButton
         label="Choose destination"
-        accessibilityHint={`Opens the destination picker for ${selectedOption.title}`}
+        accessibilityHint={`Plans a route for ${selectedOption.title}.`}
         onPress={() => router.push({ pathname: '/navigate', params: { mode: selected } } as never)}
+        tone="outline"
+      />
+      <ActionButton
+        label="Start session"
+        accessibilityHint={`Starts ${selectedOption.title} now, without a route.`}
         icon={
-          <Text accessibilityElementsHidden allowFontScaling style={styles.arrow}>
-            →
+          <Text accessibilityElementsHidden allowFontScaling style={styles.play}>
+            ▶
           </Text>
         }
+        onPress={() => router.push({ pathname: '/session', params: { mode: selected, destination: FREE_WALK } } as never)}
       />
 
       <View style={styles.flexSpacer} />
@@ -134,7 +133,6 @@ function GuidanceIcon({ id }: { id: GuidanceMode }) {
       </View>
     );
   }
-
   if (id === 'crosswalk') {
     return (
       <View style={styles.bars}>
@@ -144,7 +142,6 @@ function GuidanceIcon({ id }: { id: GuidanceMode }) {
       </View>
     );
   }
-
   return (
     <View style={styles.stairs}>
       <View style={[styles.stairTread, styles.stairTreadLow]} />
@@ -157,77 +154,62 @@ function GuidanceIcon({ id }: { id: GuidanceMode }) {
 }
 
 const styles = StyleSheet.create({
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 54 },
-  brand: { color: colors.text, fontSize: 30, fontWeight: '800' },
-  heading: { fontSize: type.display, lineHeight: 42, fontWeight: '800' },
-  deviceCard: {
-    minHeight: 96,
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 40 },
+  brand: { color: colors.text, fontSize: 24, fontWeight: '800', letterSpacing: 0.3 },
+  hero: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 132 },
+  heading: { flex: 1, fontSize: type.display, lineHeight: 38 },
+  heroArt: { width: 130, height: 140, alignItems: 'center', justifyContent: 'flex-end' },
+  heroGlow: {
+    position: 'absolute',
+    top: -14,
+    bottom: -6,
+    left: -30,
+    right: -22,
+    backgroundImage: 'radial-gradient(circle closest-side, rgba(60,235,215,0.34), rgba(60,235,215,0.10) 58%, transparent 76%)',
+  },
+  chip: {
+    minHeight: 56,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.sm,
-    borderColor: colors.primary,
-    borderWidth: 2,
-  },
-  deviceCopy: { flex: 1 },
-  cardTitle: { color: colors.text, fontSize: type.cardTitle, fontWeight: '700' },
-  deviceStatus: { fontSize: type.caption, lineHeight: 22, marginTop: 3 },
-  deviceActions: { gap: spacing.xs, flexShrink: 0 },
-  manageButton: { minHeight: 56, flexShrink: 0, borderRadius: radii.md, paddingHorizontal: 20 },
-  guidanceList: {},
-  guidanceRow: { flexDirection: 'row', alignItems: 'stretch' },
-  railJoin: { width: 16, height: 10, alignItems: 'center' },
-  railJoinLine: { width: 3, flex: 1, backgroundColor: colors.primary, borderRadius: 2 },
-  railColumn: { width: 16, marginRight: 8, alignItems: 'center' },
-  railLine: { width: 3, flex: 1, backgroundColor: colors.primary, borderRadius: 2 },
-  railHidden: { backgroundColor: 'transparent' },
-  railNode: { width: 14, height: 14, borderRadius: 7, zIndex: 1, marginVertical: -1 },
-  railNodeFilled: { backgroundColor: colors.primary },
-  railNodeRing: { backgroundColor: colors.base, borderWidth: 3, borderColor: colors.primary },
-  guidanceCard: {
-    flex: 1,
-    minHeight: 88,
-    backgroundColor: colors.card,
-    borderColor: colors.primary,
-    borderWidth: 3,
-    borderRadius: radii.md,
+    gap: 12,
+    paddingHorizontal: 16,
     paddingVertical: 10,
-    paddingHorizontal: 10,
+    borderRadius: 20,
+    backgroundColor: colors.card,
+  },
+  chipBad: { backgroundColor: colors.badSurface },
+  chipDot: { width: 14, height: 14, borderRadius: 7, backgroundColor: colors.primary },
+  chipDotBad: { backgroundColor: colors.stop },
+  chipDotWait: { backgroundColor: colors.pause },
+  chipText: { flex: 1, color: colors.text, fontSize: type.body, fontWeight: '800' },
+  chev: { color: colors.textSecondary, fontSize: 28, lineHeight: 30 },
+  hint: { color: colors.textSecondary, fontSize: type.caption },
+  sectionLabel: { color: colors.textSecondary, fontSize: type.body, fontWeight: '800', marginTop: spacing.xs },
+  modes: { gap: 10 },
+  modeCard: {
+    minHeight: 74,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 14,
+    paddingVertical: 9,
+    paddingLeft: 12,
+    paddingRight: 16,
+    borderRadius: 24,
+    backgroundColor: colors.card,
+    backgroundImage: 'linear-gradient(160deg, #143035, #0E2226)',
   },
-  guidanceSelected: { backgroundColor: colors.primary, borderColor: colors.primary },
+  modeSelected: { backgroundColor: colors.primary, backgroundImage: primaryGradient, boxShadow: '0 12px 30px rgba(60,230,210,0.26)' },
+  tile: { width: 52, height: 52, borderRadius: 17, backgroundColor: colors.logoInner, alignItems: 'center', justifyContent: 'center' },
+  tileSelected: { backgroundColor: colors.ink },
+  modeCopy: { flex: 1, gap: 2, minWidth: 0 },
+  modeTitle: { color: colors.text, fontSize: 20, lineHeight: 24, fontWeight: '800' },
+  modeDetail: { color: colors.textSecondary, fontSize: 16, lineHeight: 20 },
+  inkText: { color: colors.ink },
+  radio: { width: 36, height: 36, borderRadius: 18, borderWidth: 3, borderColor: colors.ring, alignItems: 'center', justifyContent: 'center' },
+  radioSelected: { borderWidth: 0, backgroundColor: colors.ink },
+  radioCheck: { color: colors.primary, fontSize: 20, fontWeight: '900', lineHeight: 22 },
   pressed: { opacity: 0.78 },
-  optionIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    backgroundColor: colors.logoInner,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  optionIconSelected: { backgroundColor: colors.base },
-  optionCopy: { flex: 1, gap: 4, minWidth: 0 },
-  optionTitle: { color: colors.text, fontSize: 20, lineHeight: 24, fontWeight: '800' },
-  optionTitleSelected: { color: colors.base },
-  optionDetail: { color: colors.textSecondary, fontSize: 17, lineHeight: 21 },
-  optionDetailSelected: { color: colors.base },
-  selectionState: { alignItems: 'center', gap: 2, width: 68, flexShrink: 0 },
-  statusCircle: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    borderWidth: 3,
-    borderColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  statusCircleSelected: { backgroundColor: colors.base, borderColor: colors.base },
-  checkMark: { color: colors.primary, fontSize: 18, fontWeight: '800', lineHeight: 20 },
-  selectedLabel: { color: colors.base, fontSize: 17, fontWeight: '700' },
-  arrow: { color: colors.base, fontSize: 28, lineHeight: 30, fontWeight: '700' },
+  play: { color: colors.ink, fontSize: 22, fontWeight: '800' },
   flexSpacer: { flexGrow: 1, minHeight: spacing.sm },
   cane: { width: 18, height: 24, alignItems: 'flex-end' },
   caneHook: {

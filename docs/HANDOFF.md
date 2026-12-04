@@ -43,12 +43,12 @@ Real map needs `.env.local` (gitignored, never commit): `EXPO_PUBLIC_SUPABASE_UR
 **JS tests** (Node's own runner, no Jest):
 ```bash
 node --experimental-strip-types --test src/lib/veer.test.ts src/lib/height.test.ts src/lib/sighting-bridge.test.ts src/lib/live-cues.test.ts
-node --experimental-strip-types --import ./src/lib/obstacle-map/test-resolve.mjs --test src/lib/obstacle-map/*.test.ts src/lib/routing/*.test.ts
+node --experimental-strip-types --import ./src/lib/obstacle-map/test-resolve.mjs --test src/lib/obstacle-map/*.test.ts src/lib/routing/*.test.ts src/lib/session-indicators.test.ts src/lib/wrist-cues.test.ts
 node --experimental-strip-types --import ./src/lib/obstacle-map/test-resolve.mjs --test src/lib/detector/*.test.ts
 ```
-(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts: 49 + 91 + 52, all passing.
+(`test-resolve.mjs` lets Node resolve the app's extensionless imports.) Counts: 51 + 104 + 91, all passing (2026-12-04).
 
-**Python** (`computer-vision/`): `python -m pip install -r requirements.txt`, then `python -m pytest detector tools -q` (142 passing).
+**Python** (`computer-vision/`): `python -m pip install -r requirements.txt`, then `python -m pytest detector tools -q` (185 passing, 2026-12-04).
 
 **Camera → map upload bridge** (laptop on the iPhone hotspot, ESP on a power bank):
 ```bash

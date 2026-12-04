@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
-import { AccessibilityInfo, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useMemo, useRef, useState } from 'react';
+import { AccessibilityInfo, Pressable, StyleSheet, Text, TextInput, type TextInputInstance, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ActionButton, BackButton } from '@/components/strider-ui';
@@ -19,7 +19,7 @@ export default function NavigateScreen() {
   const { mode: modeParam } = useLocalSearchParams<{ mode?: string | string[] }>();
   const mode = (Array.isArray(modeParam) ? modeParam[0] : modeParam) || 'general';
   const [query, setQuery] = useState('');
-  const [listening, setListening] = useState(false);
+  const inputRef = useRef<TextInputInstance>(null);
 
   const results = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -33,15 +33,11 @@ export default function NavigateScreen() {
     router.push({ pathname: '/route-ready', params: { mode, destination } } as never);
   };
 
+  // Speech goes through the keyboard's own dictation microphone (works in Expo Go; a
+  // built-in recogniser would need a development build).
   const sayDestination = () => {
-    if (listening) return;
-    setListening(true);
-    AccessibilityInfo.announceForAccessibility('Listening');
-    setTimeout(() => {
-      setQuery('Class');
-      AccessibilityInfo.announceForAccessibility('Heard Class');
-      setListening(false);
-    }, 900);
+    inputRef.current?.focus();
+    AccessibilityInfo.announceForAccessibility('Type a destination, or use the microphone on the keyboard.');
   };
 
   return (
@@ -53,6 +49,7 @@ export default function NavigateScreen() {
           <View style={styles.search}>
             <Magnifier />
             <TextInput
+              ref={inputRef}
               accessibilityLabel="Where do you want to go?"
               accessibilityHint="Type a destination. Double tap to type."
               allowFontScaling
@@ -96,7 +93,8 @@ export default function NavigateScreen() {
 
         <ActionButton
           icon={<MicGlyph />}
-          label="Say your destination"
+          label="Speak a destination"
+          accessibilityHint="Opens the keyboard. Tap its microphone to speak."
           onPress={sayDestination}
           style={styles.voiceButton}
         />

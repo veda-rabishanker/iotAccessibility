@@ -138,7 +138,7 @@ export default function CommunityScreen() {
   return (
     <Screen bottomInset={20}>
       <View style={styles.titleBlock}>
-        <Heading style={styles.heading}>Community</Heading>
+        <Heading style={styles.heading}>Route Alerts</Heading>
         <Body>Alerts from Strider cameras</Body>
       </View>
 
