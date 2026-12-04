@@ -8,6 +8,7 @@ import { obstacleMap } from '../obstacle-map/index';
 import { SAVED_ROUTES } from '../obstacle-map/placeholder-routes';
 import { distanceM } from '../obstacle-map/rules';
 import type { LatLng } from '../obstacle-map/types';
+import { demoObstaclesEnabled, withDemoObstacles } from './demo-obstacles';
 import { planRoutes } from './planner';
 import { liveRoutingDeps } from './services';
 import type { RoutePlan } from './types';
@@ -63,10 +64,11 @@ export function useRoutePlan(destination: string): PlanState {
       if (!('from' in ends)) return set(ends);
       set({ kind: 'loading', step: 'Finding walking routes' });
       try {
+        const live = liveRoutingDeps((route, corridorM) => obstacleMap.obstaclesAlongRoute(route, corridorM));
         const plan = await planRoutes(
           ends.from,
           ends.to,
-          liveRoutingDeps((route, corridorM) => obstacleMap.obstaclesAlongRoute(route, corridorM)),
+          demoObstaclesEnabled() ? withDemoObstacles(live, Date.now()) : live,
         );
         set(
           plan.routes.length
