@@ -86,8 +86,10 @@ class PolicyState:
     key: tuple[str, str | None, str | None] | None = None
     priority: int = 0
     hold_until: float = 0.0
-    # The cue last spoken while the camera has stayed still since (see ``still``).
-    spoken_still: tuple[str, str | None, str | None] | None = None
+    # Every cue spoken while the camera has stayed still since (see ``still``): all of
+    # them, since a still view can alternate between two (a camera lying against fabric
+    # gave "High obstacle ahead" and "Obstacle ahead" in turn for minutes, 2026-12-04).
+    spoken_still: frozenset[tuple[str, str | None, str | None]] = frozenset()
 
 
 def quiet(reason: str, side: str | None = None, class_name: str | None = None) -> Cue:
@@ -106,8 +108,8 @@ def decide(
 ) -> tuple[Cue, PolicyState]:
     """``still``: the camera's view has not changed since the last cue was spoken.
     ``looming``: the middle of the view is closing in fast (``looming.py``)."""
-    if not still and state.spoken_still is not None:
-        state = replace(state, spoken_still=None)
+    if not still and state.spoken_still:
+        state = replace(state, spoken_still=frozenset())
     candidate = _choose(tracks, depth, width, height, looming)
     if candidate is None:
         pending = any(not t.confirmed and _is_near(t.box, height) for t in tracks)
@@ -115,12 +117,12 @@ def decide(
 
     priority = urgency(candidate)
     key = (candidate.reason, candidate.class_name, candidate.side)
-    if still and key == state.spoken_still:
+    if still and key in state.spoken_still:
         return quiet("holding", candidate.side, candidate.class_name), state
     holding = now < state.hold_until
     if holding and priority <= state.priority:
         return quiet("holding", candidate.side, candidate.class_name), state
-    spoken_still = key
+    spoken_still = state.spoken_still | {key}
     return candidate, PolicyState(
         key=key, priority=priority, hold_until=now + HOLD_SECONDS, spoken_still=spoken_still
     )

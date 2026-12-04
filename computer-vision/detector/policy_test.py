@@ -293,6 +293,20 @@ def test_still_camera_still_hears_a_new_kind_of_depth_cue():
     assert cue.reason == "drop"
 
 
+def test_still_camera_alternating_between_two_cues_hears_each_once():
+    # 2026-12-04: a camera lying against fabric gave head and path in turn for minutes.
+    head, path = DepthFinding("head", 0.7), DepthFinding("path", 0.7)
+    spoken = []
+    state = None
+    for i in range(12):
+        cue, state = call([], i * 5.0, state, depth=head if i % 2 == 0 else path, still=True)
+        if cue.kind == "obstacle":
+            spoken.append(cue.reason)
+    assert spoken == ["head", "path"]
+    cue, _ = call([], 61.0, state, depth=head, still=False)
+    assert cue.reason == "head"
+
+
 def test_unnamed_path_obstacle_loses_to_named_one():
     cue, _ = call([CENTER_PERSON], 0.0, depth=DepthFinding("path", 0.5))
     assert cue.class_name == "person"

@@ -58,11 +58,12 @@ export type PolicyState = {
   key: Key | null;
   priority: number;
   holdUntil: number;
-  /** The cue last spoken while the camera has stayed still since (any source). */
-  spokenStill: Key | null;
+  /** Every cue spoken while the camera has stayed still since (any source; all of them, as a
+   * still view can alternate between two). */
+  spokenStill: readonly Key[];
 };
 
-export const INITIAL_POLICY_STATE: PolicyState = { key: null, priority: 0, holdUntil: 0, spokenStill: null };
+export const INITIAL_POLICY_STATE: PolicyState = { key: null, priority: 0, holdUntil: 0, spokenStill: [] };
 
 function keyOf(cue: Cue): Key {
   return JSON.stringify([cue.reason, cue.className, cue.side]);
@@ -78,7 +79,7 @@ export function decide(
   still = false,
   looming: LoomingFinding | null = null,
 ): [Cue, PolicyState] {
-  if (!still && state.spokenStill !== null) state = { ...state, spokenStill: null };
+  if (!still && state.spokenStill.length > 0) state = { ...state, spokenStill: [] };
   const candidate = choose(tracks, depth, width, height, looming);
   if (candidate === null) {
     const pending = tracks.some((t) => !isConfirmed(t) && isNear(t.box, height));
@@ -87,14 +88,14 @@ export function decide(
 
   const priority = urgency(candidate);
   const key = keyOf(candidate);
-  if (still && key === state.spokenStill) {
+  if (still && state.spokenStill.includes(key)) {
     return [quiet('holding', candidate.side, candidate.className), state];
   }
   const holding = now < state.holdUntil;
   if (holding && priority <= state.priority) {
     return [quiet('holding', candidate.side, candidate.className), state];
   }
-  const spokenStill = key;
+  const spokenStill = state.spokenStill.includes(key) ? state.spokenStill : [...state.spokenStill, key];
   return [candidate, { key, priority, holdUntil: now + HOLD_SECONDS, spokenStill }];
 }
 

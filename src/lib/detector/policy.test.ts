@@ -187,6 +187,20 @@ test('a still camera still hears a new kind of depth cue', () => {
   assert.equal(call([], 5, state, { depth: { kind: 'drop', strength: 0.7 }, still: true })[0].reason, 'drop');
 });
 
+test('a still camera alternating between two cues hears each once', () => {
+  // 2026-12-04: a camera lying against fabric gave head and path in turn for minutes.
+  const spoken: string[] = [];
+  let state = INITIAL_POLICY_STATE;
+  for (let i = 0; i < 12; i++) {
+    const depth: DepthFinding = { kind: i % 2 === 0 ? 'head' : 'path', strength: 0.7 };
+    let cue;
+    [cue, state] = call([], i * 5, state, { depth, still: true });
+    if (cue.kind === 'obstacle') spoken.push(cue.reason);
+  }
+  assert.deepEqual(spoken, ['head', 'path']);
+  assert.equal(call([], 61, state, { depth: { kind: 'head', strength: 0.7 }, still: false })[0].reason, 'head');
+});
+
 test('an unnamed path obstacle loses to a named one', () => {
   const path: DepthFinding = { kind: 'path', strength: 0.5 };
   assert.equal(call([CENTER_PERSON], 0, INITIAL_POLICY_STATE, { depth: path })[0].className, 'person');
