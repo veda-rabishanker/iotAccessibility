@@ -24,7 +24,13 @@ from typing import Sequence
 from policy import Box
 
 MATCH_IOU = 0.3
-EXPIRE_SECONDS = 0.5
+# A box of another class continues a track only when it overlaps this much: the live model
+# often calls one thing "person", then "chair", then "person" again.
+CROSS_CLASS_IOU = 0.5
+# 1 s (was 0.5): the live model sees a thing only every few frames, and a track that dies
+# between sightings never reaches CONFIRM_HITS. Camera-shift compensation keeps the old box
+# in place meanwhile.
+EXPIRE_SECONDS = 1.0
 CONFIRM_HITS = 3
 APPROACH_WINDOW = 1.0
 APPROACH_MIN_SPAN = 0.4
@@ -124,10 +130,9 @@ class Tracker:
             if ti in used_tracks:
                 continue
             for bi, box in enumerate(boxes):
-                if box.class_name != track.box.class_name:
-                    continue
                 overlap = iou(track.box, box)
-                if overlap >= MATCH_IOU:
+                needed = MATCH_IOU if box.class_name == track.box.class_name else CROSS_CLASS_IOU
+                if overlap >= needed:
                     pairs.append((overlap, ti, bi))
         pairs.sort(reverse=True)
 
@@ -138,7 +143,10 @@ class Tracker:
             used_tracks.add(ti)
             used_boxes.add(bi)
             track = self._tracks[ti]
-            track.box = boxes[bi]
+            box = boxes[bi]
+            if track.box.mover and not box.mover:
+                box = replace(box, mover=True)  # a person misread as a chair still moves
+            track.box = box
             track.hits += 1
             track.last_seen = now
             track.history.append((now, _height(boxes[bi])))

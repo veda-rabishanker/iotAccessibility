@@ -46,17 +46,44 @@ def test_unseen_track_expires_and_restarts_count():
     for step in range(4):
         tracker.update([_person(100, 200, 200, 400)], step * 0.125)
     tracker.update([], 0.5)
-    views = tracker.update([_person(100, 200, 200, 400)], 1.2)
+    views = tracker.update([_person(100, 200, 200, 400)], 1.6)
     assert views[0].hits == 1
     assert not views[0].confirmed
 
 
-def test_different_class_does_not_match():
+def test_different_class_overlapping_loosely_does_not_match():
     tracker = Tracker()
     tracker.update([_person(100, 200, 200, 400)], 0.0)
-    dog = Box("dog", 2, 0.9, 100, 200, 200, 400, mover=True)
+    dog = Box("dog", 2, 0.9, 140, 200, 240, 400, mover=True)  # IoU 0.43
     views = tracker.update([dog], 0.125)
-    assert views[0].hits == 1
+    assert [v.hits for v in views] == [1]
+
+
+def test_different_class_in_the_same_place_continues_the_track():
+    """The live model often flips its name for one thing between frames."""
+    tracker = Tracker()
+    tracker.update([_person(100, 200, 200, 400)], 0.0)
+    tracker.update([Box("chair", 2, 0.9, 100, 200, 200, 400)], 0.125)
+    views = tracker.update([_person(100, 200, 200, 400)], 0.25)
+    assert views[0].hits == 3
+    assert views[0].confirmed
+
+
+def test_misnamed_person_keeps_moving():
+    tracker = Tracker()
+    tracker.update([_person(100, 200, 200, 400)], 0.0)
+    views = tracker.update([Box("chair", 2, 0.9, 100, 200, 200, 400)], 0.125)
+    assert views[0].box.class_name == "chair"
+    assert views[0].box.mover
+
+
+def test_track_survives_a_gap_between_sightings():
+    tracker = Tracker()
+    tracker.update([_person(100, 200, 200, 400)], 0.0)
+    tracker.update([], 0.4)
+    tracker.update([_person(100, 200, 200, 400)], 0.8)
+    views = tracker.update([_person(100, 200, 200, 400)], 1.6)
+    assert views[0].confirmed
 
 
 def test_jittery_box_of_a_still_person_is_not_approaching():

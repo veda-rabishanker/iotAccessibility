@@ -57,3 +57,18 @@ test('mid-crossing only an approaching vehicle or a drop gets through', () => {
   assert.ok(s.next(car, 1, true));
   assert.ok(car && isUrgent(car));
 });
+
+test('the same thing getting nearer is warned again inside 8 s', () => {
+  const s = new LiveCueSpeaker();
+  assert.ok(s.next(parseLiveCue(reply()), 0, false));
+  assert.ok(s.next(parseLiveCue(reply({ timestamp: 1002, now: 1002.1, distance: 'very near' })), 2, false));
+});
+
+test('something closing in may be warned again after 3 s', () => {
+  const s = new LiveCueSpeaker();
+  const closing = (t: number) =>
+    parseLiveCue(reply({ timestamp: 1000 + t, now: 1000.1 + t, reason: 'approaching', speech: 'Watch out, ahead.', class_name: null }));
+  assert.ok(s.next(closing(0), 0, false));
+  assert.equal(s.next(closing(2), 2, false), null);
+  assert.ok(s.next(closing(3.5), 3.5, false));
+});

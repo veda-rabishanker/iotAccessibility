@@ -34,6 +34,7 @@ from eval_log import EvalLog
 from ort_session import cpu_session
 from failure_reason import quiet_failure_reason
 from hold_memory import apply_hold_memory
+from looming import LoomingDetector, shrink
 from motion import THUMB, estimate_shift, prepare
 from policy import Box, Cue, PolicyState, decide, quiet
 from quality import frame_is_usable
@@ -167,6 +168,7 @@ class Pipeline:
         self._motion_ref: np.ndarray | None = None  # previous frame's thumbnail (motion.prepare)
         self._last_seq = 0  # the camera frame the detector last ran on
         self._tracker = Tracker()
+        self._looming = LoomingDetector()
         self._boxes: list[Box] = []
         # Recent live results, shared with the map bridge (it runs no model of its own).
         self._detections: deque[Detections] = deque(maxlen=DETECTIONS_KEPT)
@@ -217,6 +219,7 @@ class Pipeline:
         with self._lock:
             self._detector = name
             self._tracker.reset()
+            self._looming.reset()
             self._policy_state = PolicyState()
             self._still_ref = None
             self._motion_ref = None
@@ -304,6 +307,7 @@ class Pipeline:
             self._capture_gen += 1
             gen = self._capture_gen
             self._tracker.reset()
+            self._looming.reset()
             self._policy_state = PolicyState()
             self._still_ref = None
             self._motion_ref = None
@@ -483,12 +487,15 @@ class Pipeline:
         self._motion_ref = motion
 
         now = time.monotonic()
+        # Class-free backstop: the middle of the view closing in fast (looming.py).
+        looming = self._looming.update(shrink(gray), now)
         with self._lock:
             tracks = self._tracker.update(boxes, now, shift=shift, low=low)
             depth = self._depth_finding if now - self._depth_time <= DEPTH_STALE_SECONDS else None
             still = self._still_ref is not None and _view_diff(thumb, self._still_ref) < STILL_DIFF
             cue, self._policy_state = decide(
-                tracks, depth, frame.shape[1], frame.shape[0], now, self._policy_state, still=still
+                tracks, depth, frame.shape[1], frame.shape[0], now, self._policy_state, still=still,
+                looming=looming,
             )
             if cue.kind == "obstacle" and cue.source == "depth":
                 self._still_ref = thumb

@@ -21,7 +21,10 @@ import type { Box } from './types';
 import { iou } from './yolo';
 
 export const MATCH_IOU = 0.3;
-export const EXPIRE_SECONDS = 0.5;
+/** A box of another class continues a track only with this much overlap (names flip). */
+export const CROSS_CLASS_IOU = 0.5;
+/** 1 s (was 0.5): the live model sees a thing only every few frames. */
+export const EXPIRE_SECONDS = 1.0;
 export const CONFIRM_HITS = 3;
 export const APPROACH_WINDOW = 1.0;
 export const APPROACH_MIN_SPAN = 0.4;
@@ -108,9 +111,9 @@ export class Tracker {
     this.tracks.forEach((track, ti) => {
       if (usedTracks.has(ti)) return;
       boxes.forEach((box, bi) => {
-        if (box.className !== track.box.className) return;
         const overlap = iou(track.box, box);
-        if (overlap >= MATCH_IOU) pairs.push([overlap, ti, bi]);
+        const needed = box.className === track.box.className ? MATCH_IOU : CROSS_CLASS_IOU;
+        if (overlap >= needed) pairs.push([overlap, ti, bi]);
       });
     });
     // Python sorts the (overlap, ti, bi) tuples descending.
@@ -122,7 +125,9 @@ export class Tracker {
       usedTracks.add(ti);
       usedBoxes.add(bi);
       const track = this.tracks[ti];
-      track.box = boxes[bi];
+      let box = boxes[bi];
+      if (track.box.mover && !box.mover) box = { ...box, mover: true }; // a person misread as a chair still moves
+      track.box = box;
       track.hits += 1;
       track.lastSeen = now;
       track.history.push([now, height(boxes[bi])]);

@@ -1,14 +1,18 @@
 """Turn tracked detections and a depth finding into one walking cue.
 
 Choosing, most urgent first (only the winner is cued):
-1. approaching mover  2. drop (depth)
+1. something closing in: a tracked box growing fast (``CONTACT_SECONDS`` to contact) that is
+   a person/vehicle anywhere, or anything else in the walking path; else the middle of the
+   view itself growing fast (``looming.py``, catches what the detector misses or misnames)
+2. drop (depth)
 3. the NEAREST of: head height (depth), a named obstacle in the path, or (only with no named
    one) an unnamed obstacle in the path (depth). "Very near" beats "near"; on a tie, head
    height > named > unnamed. (Head height used to win outright, so a wall flagged at head
    height hid a chair right in front of the walker.)
 
 The same cue is held for ``HOLD_SECONDS``. During a hold only a strictly more urgent cue
-may interrupt. While the camera is still (``still``: the picture has not changed since the
+may interrupt, and that includes the same cue getting nearer ("near" to "very near"), so
+something closing in is warned again instead of swallowed by the hold. While the camera is still (``still``: the picture has not changed since the
 last depth cue) the same depth cue is not repeated, so a camera resting on a desk or a
 walker standing at a wall hears it once. The policy never says the path is clear.
 """
@@ -20,6 +24,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from corridor import DepthFinding
+    from looming import LoomingFinding
     from tracker import TrackView
 
 HOLD_SECONDS = 4.0
@@ -44,6 +49,9 @@ PRIORITY = {
 # Always above anything chosen by nearness.
 ALWAYS_FIRST = ("approaching", "drop")
 VERY_NEAR_BONUS = 100
+# Approaching/drop: "very near" still outranks "near" of the same kind (and so interrupts its
+# hold) without approaching ever dropping below a drop.
+ALWAYS_FIRST_VERY_NEAR = 2
 
 
 @dataclass(frozen=True)
@@ -92,11 +100,13 @@ def decide(
     now: float,
     state: PolicyState,
     still: bool = False,
+    looming: LoomingFinding | None = None,
 ) -> tuple[Cue, PolicyState]:
-    """``still``: the camera's view has not changed since the last depth cue was spoken."""
+    """``still``: the camera's view has not changed since the last depth cue was spoken.
+    ``looming``: the middle of the view is closing in fast (``looming.py``)."""
     if not still and state.spoken_still is not None:
         state = replace(state, spoken_still=None)
-    candidate = _choose(tracks, depth, width, height)
+    candidate = _choose(tracks, depth, width, height, looming)
     if candidate is None:
         pending = any(not t.confirmed and _is_near(t.box, height) for t in tracks)
         return quiet("pending" if pending else "clear"), state
@@ -106,7 +116,7 @@ def decide(
     if candidate.source == "depth" and still and key == state.spoken_still:
         return quiet("holding", candidate.side, candidate.class_name), state
     holding = now < state.hold_until
-    if holding and (key == state.key or priority <= state.priority):
+    if holding and priority <= state.priority:
         return quiet("holding", candidate.side, candidate.class_name), state
     spoken_still = key if candidate.source == "depth" else state.spoken_still
     return candidate, PolicyState(
@@ -118,36 +128,53 @@ def urgency(cue: Cue) -> int:
     """How urgent a cue is: approaching/drop first, then nearness, then kind."""
     base = PRIORITY[cue.reason]
     if cue.reason in ALWAYS_FIRST:
-        return 10 * VERY_NEAR_BONUS + base
+        return 10 * VERY_NEAR_BONUS + base + (ALWAYS_FIRST_VERY_NEAR if cue.distance == "very near" else 0)
     return (VERY_NEAR_BONUS if cue.distance == "very near" else 0) + base
 
 
 def _choose(
-    tracks: list[TrackView], depth: DepthFinding | None, width: int, height: int
+    tracks: list[TrackView],
+    depth: DepthFinding | None,
+    width: int,
+    height: int,
+    looming: LoomingFinding | None = None,
 ) -> Cue | None:
     confirmed = [t for t in tracks if t.confirmed]
 
-    movers = [
+    # Anything closing in, whatever its class: a person or vehicle anywhere in view, anything
+    # else only in the walking path (things beside the path grow too as you pass them).
+    closing = [
         t
         for t in confirmed
-        if t.box.mover
+        if (t.box.mover or _in_path(t.box, width))
         and t.approaching
         and t.seconds_to_contact is not None
         and t.seconds_to_contact < CONTACT_SECONDS
     ]
-    if movers:
-        track = min(movers, key=lambda t: t.seconds_to_contact)
+    if closing:
+        track = min(closing, key=lambda t: t.seconds_to_contact)
         side = _box_side(track.box, width)
         name = _spoken(track.box.class_name)
+        word = "approaching" if track.box.mover else "close"
         return Cue(
             kind="obstacle",
-            speech=f"{name} approaching." if side == "center" else f"{name} approaching, {side}.",
+            speech=f"{name} {word}." if side == "center" else f"{name} {word}, {side}.",
             reason="approaching",
             side=side,
             class_name=track.box.class_name,
             confidence=track.box.confidence,
             distance="very near" if track.seconds_to_contact < VERY_NEAR_CONTACT_SECONDS else "near",
             source="detector",
+        )
+    if looming is not None:
+        return Cue(
+            kind="obstacle",
+            speech="Watch out, ahead." if looming.side == "center" else f"Watch out, {looming.side}.",
+            reason="approaching",
+            side=looming.side,
+            class_name=None,
+            distance="very near" if looming.seconds_to_contact < VERY_NEAR_CONTACT_SECONDS else "near",
+            source="looming",
         )
 
     if depth is not None and depth.kind == "drop":
@@ -217,6 +244,11 @@ def _box_distance(box: Box, height: int) -> str:
     ) >= VERY_NEAR_HEIGHT_FRACTION * height:
         return "very near"
     return "near"
+
+
+def _in_path(box: Box, width: int) -> bool:
+    """The box reaches into the middle band the walker is heading into."""
+    return box.x1 > LEFT_FRACTION * width and box.x0 < RIGHT_FRACTION * width
 
 
 def _box_side(box: Box, width: int) -> str:

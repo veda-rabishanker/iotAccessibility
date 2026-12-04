@@ -1,4 +1,5 @@
 from corridor import DepthFinding
+from looming import LoomingFinding
 from policy import Box, PolicyState, decide
 from tracker import TrackView
 
@@ -54,11 +55,11 @@ def track(box: Box, hits: int = 3, approaching: bool = False, contact: float | N
     return TrackView(track_id=id(box), box=box, hits=hits, approaching=approaching, seconds_to_contact=contact)
 
 
-def call(boxes, now: float, state: PolicyState | None = None, hits: int = 3, depth=None, still=False):
+def call(boxes, now: float, state: PolicyState | None = None, hits: int = 3, depth=None, still=False, looming=None):
     if state is None:
         state = PolicyState()
     tracks = [b if isinstance(b, TrackView) else track(b, hits) for b in boxes]
-    return decide(tracks, depth, WIDTH, HEIGHT, now, state, still=still)
+    return decide(tracks, depth, WIDTH, HEIGHT, now, state, still=still, looming=looming)
 
 
 def after_confirm(boxes, now: float = 0.0):
@@ -187,6 +188,57 @@ def test_approaching_mover_beats_static_obstacle():
 def test_approaching_too_slowly_is_not_cued_as_approaching():
     cue, _ = call([track(CENTER_PERSON, approaching=True, contact=6.0)], 0.0)
     assert cue.reason == "pass"
+
+
+def test_anything_in_the_path_closing_in_is_cued():
+    """Not only people and vehicles: a chair the walker is heading into fast."""
+    chair = _box("chair", 2, 260, 300, 380, 470)
+    cue, _ = call([track(chair, approaching=True, contact=1.2)], 0.0)
+    assert cue.reason == "approaching"
+    assert cue.speech == "Chair close."
+    assert cue.distance == "very near"
+
+
+def test_static_thing_beside_the_path_growing_is_not_closing_in():
+    """Things beside the path grow too as you walk past them."""
+    cue, _ = call([track(LEFT_BAG, approaching=True, contact=1.2)], 0.0)
+    assert cue.reason != "approaching"
+
+
+def test_looming_warns_with_no_detection_at_all():
+    cue, _ = call([], 0.0, looming=LoomingFinding("center", 1.2))
+    assert cue.kind == "obstacle"
+    assert cue.reason == "approaching"
+    assert cue.speech == "Watch out, ahead."
+    assert cue.source == "looming"
+
+
+def test_named_thing_closing_in_beats_looming():
+    chair = _box("chair", 2, 260, 300, 380, 470)
+    cue, _ = call([track(chair, approaching=True, contact=1.2)], 0.0, looming=LoomingFinding("center", 1.0))
+    assert cue.speech == "Chair close."
+
+
+def test_looming_beats_a_drop():
+    cue, _ = call([], 0.0, depth=DepthFinding("drop", 0.9), looming=LoomingFinding("center", 1.2))
+    assert cue.source == "looming"
+
+
+def test_getting_nearer_interrupts_the_hold():
+    """Seen at a distance, then much nearer within the hold: warn again."""
+    first, state = call([person(280, 270, 360, 400)], 0.0)
+    assert first.distance == "near"
+    near_again, _ = call([person(200, 100, 440, 470)], 1.0, state)
+    assert near_again.kind == "obstacle"
+    assert near_again.distance == "very near"
+
+
+def test_approaching_getting_very_near_interrupts_the_hold():
+    bike = _box("bike", 3, 260, 200, 380, 400)
+    _, state = call([track(bike, approaching=True, contact=2.5)], 0.0)
+    cue, _ = call([track(bike, approaching=True, contact=1.0)], 1.0, state)
+    assert cue.kind == "obstacle"
+    assert cue.distance == "very near"
 
 
 def test_head_height_depth_beats_named_obstacle():

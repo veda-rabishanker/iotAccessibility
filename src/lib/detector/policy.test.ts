@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { decide, INITIAL_POLICY_STATE, type DepthFinding, type PolicyState } from './policy';
+import { decide, INITIAL_POLICY_STATE, type DepthFinding, type LoomingFinding, type PolicyState } from './policy';
 import type { TrackView } from './tracker';
 import type { Box, Cue } from './types';
 
@@ -37,10 +37,10 @@ function call(
   items: (Box | TrackView)[],
   now: number,
   state: PolicyState = INITIAL_POLICY_STATE,
-  opts: { hits?: number; depth?: DepthFinding | null; still?: boolean } = {},
+  opts: { hits?: number; depth?: DepthFinding | null; still?: boolean; looming?: LoomingFinding | null } = {},
 ): [Cue, PolicyState] {
   const tracks = items.map((b) => ('trackId' in b ? b : track(b, opts.hits ?? 3)));
-  return decide(tracks, opts.depth ?? null, WIDTH, HEIGHT, now, state, opts.still ?? false);
+  return decide(tracks, opts.depth ?? null, WIDTH, HEIGHT, now, state, opts.still ?? false, opts.looming ?? null);
 }
 
 test('no boxes is clear', () => {
@@ -205,4 +205,40 @@ test('the policy never speaks the word clear', () => {
   for (const scene of [[], [LEFT_PERSON], [LEFT_PERSON, CENTER_PERSON, RIGHT_PERSON], [CENTER_BAG]]) {
     assert.ok(!call(scene, 0)[0].speech.toLowerCase().includes('clear'));
   }
+});
+
+test('anything in the path closing in is cued, not only movers', () => {
+  const chair = box('chair', 2, 260, 300, 380, 470);
+  const [cue] = call([track(chair, 3, true, 1.2)], 0);
+  assert.equal(cue.reason, 'approaching');
+  assert.equal(cue.speech, 'Chair close.');
+  assert.equal(cue.distance, 'very near');
+});
+
+test('a static thing beside the path growing is not closing in', () => {
+  const [cue] = call([track(bag(40, 300, 160, 420), 3, true, 1.2)], 0);
+  assert.notEqual(cue.reason, 'approaching');
+});
+
+test('looming warns with no detection at all', () => {
+  const [cue] = call([], 0, INITIAL_POLICY_STATE, { looming: { side: 'center', secondsToContact: 1.2 } });
+  assert.equal(cue.speech, 'Watch out, ahead.');
+  assert.equal(cue.reason, 'approaching');
+  assert.equal(cue.source, 'looming');
+});
+
+test('getting nearer interrupts the hold', () => {
+  const [first, state] = call([person(280, 270, 360, 400)], 0);
+  assert.equal(first.distance, 'near');
+  const [again] = call([person(200, 100, 440, 470)], 1, state);
+  assert.equal(again.kind, 'obstacle');
+  assert.equal(again.distance, 'very near');
+});
+
+test('approaching getting very near interrupts the hold', () => {
+  const bike = box('bike', 3, 260, 200, 380, 400);
+  const [, state] = call([track(bike, 3, true, 2.5)], 0);
+  const [cue] = call([track(bike, 3, true, 1.0)], 1, state);
+  assert.equal(cue.kind, 'obstacle');
+  assert.equal(cue.distance, 'very near');
 });

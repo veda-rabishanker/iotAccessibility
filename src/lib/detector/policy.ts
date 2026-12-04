@@ -6,13 +6,16 @@
  * plug in later.
  *
  * Choosing, most urgent first (only the winner is cued):
- * 1. approaching mover  2. drop (depth)
+ * 1. something closing in: a tracked box growing fast that is a person/vehicle anywhere, or
+ *    anything else in the walking path; else the view itself growing fast (`looming.py`,
+ *    laptop only for now: the phone passes `looming = null`)
+ * 2. drop (depth)
  * 3. the NEAREST of: head height (depth), a named obstacle in the path, or (only with no
  *    named one) an unnamed obstacle in the path (depth). "Very near" beats "near"; on a tie,
  *    head height > named > unnamed.
  *
  * The same cue is held for `HOLD_SECONDS`; during a hold only a strictly more urgent cue may
- * interrupt. The policy never says the path is clear.
+ * interrupt, including the same cue getting nearer ("near" to "very near"). The policy never says the path is clear.
  *
  * Pure logic (no React Native imports) so it runs under `node --test`.
  */
@@ -42,9 +45,12 @@ const PRIORITY: Record<string, number> = {
 };
 const ALWAYS_FIRST = new Set(['approaching', 'drop']);
 const VERY_NEAR_BONUS = 100;
+const ALWAYS_FIRST_VERY_NEAR = 2;
 
 /** `corridor.py`'s DepthFinding; always null on the phone for now. */
 export type DepthFinding = { kind: 'drop' | 'head' | 'path'; strength: number };
+/** `looming.py`'s LoomingFinding; always null on the phone for now. */
+export type LoomingFinding = { side: string; secondsToContact: number };
 
 type Key = string;
 
@@ -70,9 +76,10 @@ export function decide(
   now: number,
   state: PolicyState,
   still = false,
+  looming: LoomingFinding | null = null,
 ): [Cue, PolicyState] {
   if (!still && state.spokenStill !== null) state = { ...state, spokenStill: null };
-  const candidate = choose(tracks, depth, width, height);
+  const candidate = choose(tracks, depth, width, height, looming);
   if (candidate === null) {
     const pending = tracks.some((t) => !isConfirmed(t) && isNear(t.box, height));
     return [quiet(pending ? 'pending' : 'clear'), state];
@@ -84,7 +91,7 @@ export function decide(
     return [quiet('holding', candidate.side, candidate.className), state];
   }
   const holding = now < state.holdUntil;
-  if (holding && (key === state.key || priority <= state.priority)) {
+  if (holding && priority <= state.priority) {
     return [quiet('holding', candidate.side, candidate.className), state];
   }
   const spokenStill = candidate.source === 'depth' ? key : state.spokenStill;
@@ -94,7 +101,9 @@ export function decide(
 /** How urgent a cue is: approaching/drop first, then nearness, then kind. */
 export function urgency(cue: Cue): number {
   const base = PRIORITY[cue.reason];
-  if (ALWAYS_FIRST.has(cue.reason)) return 10 * VERY_NEAR_BONUS + base;
+  if (ALWAYS_FIRST.has(cue.reason)) {
+    return 10 * VERY_NEAR_BONUS + base + (cue.distance === 'very near' ? ALWAYS_FIRST_VERY_NEAR : 0);
+  }
   return (cue.distance === 'very near' ? VERY_NEAR_BONUS : 0) + base;
 }
 
@@ -102,26 +111,50 @@ function obstacle(fields: Omit<Cue, 'kind' | 'timestamp'>): Cue {
   return { kind: 'obstacle', timestamp: 0, ...fields };
 }
 
-function choose(tracks: TrackView[], depth: DepthFinding | null, width: number, height: number): Cue | null {
+function choose(
+  tracks: TrackView[],
+  depth: DepthFinding | null,
+  width: number,
+  height: number,
+  looming: LoomingFinding | null = null,
+): Cue | null {
   const confirmed = tracks.filter(isConfirmed);
 
-  const movers = confirmed.filter(
-    (t) => t.box.mover && t.approaching && t.secondsToContact !== null && t.secondsToContact < CONTACT_SECONDS,
+  // Anything closing in, whatever its class: a person or vehicle anywhere in view, anything
+  // else only in the walking path (things beside the path grow too as you pass them).
+  const closing = confirmed.filter(
+    (t) =>
+      (t.box.mover || inPath(t.box, width)) &&
+      t.approaching &&
+      t.secondsToContact !== null &&
+      t.secondsToContact < CONTACT_SECONDS,
   );
-  if (movers.length > 0) {
+  if (closing.length > 0) {
     // min() keeps the first of equals.
-    const track = movers.reduce((a, b) => ((b.secondsToContact as number) < (a.secondsToContact as number) ? b : a));
+    const track = closing.reduce((a, b) => ((b.secondsToContact as number) < (a.secondsToContact as number) ? b : a));
     const contact = track.secondsToContact as number;
     const side = boxSide(track.box, width);
     const name = spoken(track.box.className);
+    const word = track.box.mover ? 'approaching' : 'close';
     return obstacle({
-      speech: side === 'center' ? `${name} approaching.` : `${name} approaching, ${side}.`,
+      speech: side === 'center' ? `${name} ${word}.` : `${name} ${word}, ${side}.`,
       reason: 'approaching',
       side,
       className: track.box.className,
       confidence: track.box.confidence,
       distance: contact < VERY_NEAR_CONTACT_SECONDS ? 'very near' : 'near',
       source: 'detector',
+    });
+  }
+  if (looming !== null) {
+    return obstacle({
+      speech: looming.side === 'center' ? 'Watch out, ahead.' : `Watch out, ${looming.side}.`,
+      reason: 'approaching',
+      side: looming.side,
+      className: null,
+      confidence: null,
+      distance: looming.secondsToContact < VERY_NEAR_CONTACT_SECONDS ? 'very near' : 'near',
+      source: 'looming',
     });
   }
 
@@ -187,6 +220,11 @@ function boxDistance(box: Box, height: number): string {
     return 'very near';
   }
   return 'near';
+}
+
+/** The box reaches into the middle band the walker is heading into. */
+function inPath(box: Box, width: number): boolean {
+  return box.x1 > LEFT_FRACTION * width && box.x0 < RIGHT_FRACTION * width;
 }
 
 function boxSide(box: Box, width: number): string {

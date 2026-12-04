@@ -10,8 +10,9 @@
  *
  * Fewer alerts is better (extra alerts slowed walkers without fewer collisions, "The Cost
  * of Knowing" 2022), so the phone also drops: stale cues (laptop fell behind), a repeat of
- * the same warning within `REPEAT_S`, and, mid-crossing, everything except an approaching
- * vehicle or a drop, so veer cues are heard.
+ * the same warning within `REPEAT_S` (`APPROACH_REPEAT_S` for something closing in), and,
+ * mid-crossing, everything except an approaching vehicle or a drop, so veer cues are heard.
+ * The same thing getting nearer ("near" to "very near") is a new warning, not a repeat.
  *
  * Pure logic (no React Native imports) so it runs under `node --test`.
  */
@@ -22,6 +23,8 @@ export const POLL_MS = 400;
 export const MAX_AGE_S = 1.5;
 /** The same warning (same reason, object and side) again within this is not repeated. */
 export const REPEAT_S = 8;
+/** Something closing in may be warned again this soon: it is the warning that matters most. */
+export const APPROACH_REPEAT_S = 3;
 /** What still gets through during a crossing. */
 const CROSSING_REASONS = new Set(['approaching', 'drop']);
 
@@ -65,9 +68,10 @@ export class LiveCueSpeaker {
     this.lastTimestamp = cue.timestamp; // seen: never reconsider this one
     if (cue.ageS > MAX_AGE_S) return null;
     if (crossing && !CROSSING_REASONS.has(cue.reason)) return null;
-    const key = `${cue.reason}|${cue.className ?? ''}|${cue.side ?? ''}`;
+    const key = `${cue.reason}|${cue.className ?? ''}|${cue.side ?? ''}|${cue.distance ?? ''}`;
     const last = this.lastSaid.get(key);
-    if (last !== undefined && nowS - last < REPEAT_S) return null;
+    const repeatS = cue.reason === 'approaching' ? APPROACH_REPEAT_S : REPEAT_S;
+    if (last !== undefined && nowS - last < repeatS) return null;
     this.lastSaid.set(key, nowS);
     return cue;
   }

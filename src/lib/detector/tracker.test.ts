@@ -52,16 +52,26 @@ test('unseen track expires and restarts its count', () => {
   const tracker = new Tracker();
   for (let step = 0; step < 4; step++) tracker.update([person(100, 200, 200, 400)], step * 0.125);
   tracker.update([], 0.5);
-  const views = tracker.update([person(100, 200, 200, 400)], 1.2);
+  const views = tracker.update([person(100, 200, 200, 400)], 1.6);
   assert.equal(views[0].hits, 1);
   assert.ok(!isConfirmed(views[0]));
 });
 
-test('a different class does not match', () => {
+test('a different class overlapping loosely does not match', () => {
   const tracker = new Tracker();
   tracker.update([person(100, 200, 200, 400)], 0);
-  const dog: Box = { ...person(100, 200, 200, 400), className: 'dog' };
-  assert.equal(tracker.update([dog], 0.125)[0].hits, 1);
+  const dog: Box = { ...person(140, 200, 240, 400), className: 'dog' }; // IoU 0.43
+  assert.deepEqual(tracker.update([dog], 0.125).map((v) => v.hits), [1]);
+});
+
+test('a different class in the same place continues the track and keeps moving', () => {
+  const tracker = new Tracker();
+  tracker.update([person(100, 200, 200, 400)], 0);
+  const chair: Box = { ...person(100, 200, 200, 400), className: 'chair', mover: false };
+  const views = tracker.update([chair], 0.125);
+  assert.equal(views[0].hits, 2);
+  assert.equal(views[0].box.className, 'chair');
+  assert.equal(views[0].box.mover, true);
 });
 
 test('jittery box of a still person is not approaching', () => {
