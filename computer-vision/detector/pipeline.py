@@ -96,6 +96,34 @@ DETECTORS = {
 }
 
 
+# Picture turned 180 degrees in the camera's sensor (``/control?flip=``): Rohan's case holds
+# the board upside down, cable in from the top. Sent every time the ESP32 stream opens, so a
+# camera on older firmware (which forgets flip at boot) or one that rebooted is still upright.
+# ``STRIDER_FLIP=0`` for a camera used without the case.
+FLIP = os.environ.get("STRIDER_FLIP", "1").strip() != "0"
+
+
+def control_url(stream_url: str, flip: bool) -> str | None:
+    """The camera's ``/control`` URL (port 80) for an ESP32 ``.../stream`` URL (port 81)."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(stream_url)
+    if not parts.hostname:
+        return None
+    return f"{parts.scheme or 'http'}://{parts.hostname}/control?flip={1 if flip else 0}"
+
+
+def send_flip(stream_url: str, flip: bool = FLIP) -> None:
+    """Best effort: a camera that doesn't answer just keeps its current orientation."""
+    url = control_url(stream_url, flip)
+    if url is None:
+        return
+    try:
+        urllib.request.urlopen(url, timeout=3).read()
+    except Exception as exc:
+        print(f"Could not set camera flip={int(flip)}: {exc}", file=sys.stderr, flush=True)
+
+
 class MjpegReader:
     """Minimal ``VideoCapture``-like reader for an MJPEG HTTP stream (ESP32-CAM)."""
 
@@ -352,6 +380,7 @@ class Pipeline:
 
     def _open_capture(self):
         if self._source == "esp32":
+            threading.Thread(target=send_flip, args=(self._esp32_url,), daemon=True).start()
             return MjpegReader(self._esp32_url)
         return open_webcam(self._index)
 

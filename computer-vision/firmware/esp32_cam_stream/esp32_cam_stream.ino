@@ -2,7 +2,7 @@
 // GPIO 4 is the flash LED and is tied to the camera data/SD lines.
 // Do not drive it; toggling it can crash the sensor.
 //
-// Port 80: GET /status (JSON), GET /control?size=VGA&quality=12&flip=0,
+// Port 80: GET /status (JSON), GET /control?size=VGA&quality=12&flip=1 (flip saved, default on),
 //          GET /wifi (setup page: pick a hotspot, saved on the board; no reflash needed)
 // Port 81: GET /stream (multipart MJPEG), on its own server so port 80 stays responsive.
 //
@@ -92,7 +92,9 @@ static char g_id[5] = "0000";
 static char g_hostname[32] = "strider-cam";
 static const char *g_mode = "ap";
 static const char *g_framesize = "VGA";
-static bool g_flip = false;  // Rotate the picture 180 degrees (board mounted upside down).
+// Rotate the picture 180 degrees. On by default: in Rohan's case the board sits upside down
+// (cable in from the top). Saved in flash (NVS namespace "camera"), changed by /control?flip=.
+static bool g_flip = true;
 static framesize_t g_max_size = FRAMESIZE_UXGA;  // Largest size the frame buffers can hold.
 static const char *g_sensor = "unknown";        // Camera chip, from its product id.
 static int g_quality = DEFAULT_QUALITY;
@@ -400,6 +402,15 @@ static bool start_camera() {
     default: g_sensor = "unknown"; break;
   }
   sensor->set_framesize(sensor, DEFAULT_SIZE);
+  {
+    Preferences prefs;
+    prefs.begin("camera", true);
+    g_flip = prefs.getBool("flip", true);
+    prefs.end();
+  }
+  sensor->set_vflip(sensor, g_flip ? 1 : 0);
+  sensor->set_hmirror(sensor, g_flip ? 1 : 0);
+  Serial.printf("Flip: %d\n", g_flip ? 1 : 0);
   Serial.printf("Camera: %s (PID 0x%x), xclk %d MHz\n", g_sensor, sensor->id.PID, XCLK_MHZ);
   return true;
 }
@@ -548,7 +559,8 @@ static esp_err_t status_handler(httpd_req_t *req) {
   return httpd_resp_send(req, body, n);
 }
 
-// GET /control?size=QVGA&quality=15 changes resolution / JPEG quality live (not saved).
+// GET /control?size=QVGA&quality=15&flip=1 changes resolution / JPEG quality live (not saved)
+// and the 180-degree flip (saved, so it survives a reboot).
 static esp_err_t control_handler(httpd_req_t *req) {
   char query[64] = {0};
   char value[16] = {0};
@@ -582,6 +594,10 @@ static esp_err_t control_handler(httpd_req_t *req) {
     g_flip = strcmp(value, "1") == 0;
     sensor->set_vflip(sensor, g_flip ? 1 : 0);
     sensor->set_hmirror(sensor, g_flip ? 1 : 0);
+    Preferences prefs;
+    prefs.begin("camera", false);
+    prefs.putBool("flip", g_flip);
+    prefs.end();
   }
   Serial.printf("Control: %s q%d flip %d\n", g_framesize, g_quality, g_flip ? 1 : 0);
   return status_handler(req);

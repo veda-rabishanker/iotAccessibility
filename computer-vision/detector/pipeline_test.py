@@ -138,3 +138,11 @@ def test_a_spoken_cue_stays_published_long_enough_for_the_phone():
         p._cue = spoken.__class__(**{**spoken.__dict__, "timestamp": time.time() - 2.0})
         p._store_cue(quiet("clear"))
         assert p._cue.kind == "quiet"
+
+
+def test_control_url_targets_port_80_of_the_stream_host():
+    from pipeline import control_url
+
+    assert control_url("http://172.20.10.6:81/stream", True) == "http://172.20.10.6/control?flip=1"
+    assert control_url("http://strider-cam.local:81/stream", False) == "http://strider-cam.local/control?flip=0"
+    assert control_url("not a url", True) is None
