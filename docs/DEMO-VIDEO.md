@@ -20,19 +20,20 @@ Shorter cut if you run long (~30 s): drop "counts every crossing," and "Once you
 - Veer: the phone's motion sensors (in the trouser pocket) measure sideways drift during a crossing, about 0.75 m off line triggers it. The wristband pattern names the **correction**: drifted left → "long, then short" = turn back right; drifted right → "short, then long" = turn back left. The phone also says "Veering left." and buzzes in the pocket.
 - Obstacle: the live warning is spoken ("Chair ahead. Keep right."). Only things that stay put are filed on the map (chair, bench, bin, barrier, pole, hydrant, branch); people and vehicles never are.
 
-## 2. Tech stack slide (about 18 seconds, ~55 words)
+## 2. Tech stack slide (about 17 seconds, ~55 words)
 
-> "Under the hood: an ESP32-CAM on the collar streams video over Wi-Fi to the phone. The app is built in React Native with Expo. Two AI models read every frame: YOLOE finds and names obstacles, and Depth Anything reads depth to catch drops and anything YOLOE can't name. And Supabase holds the shared obstacle map that routes are planned around."
+> "Under the hood: an ESP32-CAM on the collar streams video over Wi-Fi to the phone. The app is built in React Native with Expo. An AI model, YOLOE, finds and names obstacles in every frame, and only the ones that stay put go on the map. That map lives in Supabase, and every route is planned around it."
 
 **Checked true:**
 - **ESP32-CAM:** AI-Thinker ESP32-CAM, OV2640 sensor, 640×480 at ~10 fps over the phone's hotspot (`computer-vision/firmware/esp32_cam_stream`).
 - **React Native (Expo):** Expo SDK 58, React Native 0.88 (`package.json`).
-- **YOLOE + Depth Anything:** YOLOE-26n (open-vocabulary detector) + Depth Anything V2 Small, both as ONNX. They give "Chair ahead", "Obstacle ahead", "High obstacle ahead", "Drop ahead".
+- **YOLOE:** YOLOE-26n, an open-vocabulary detector run as ONNX. It gives the named warnings ("Chair ahead. Keep right.") and the names the map filing relies on (chair, bin, pole...).
+- **Depth Anything is left out on purpose:** it does run (Depth Anything V2 Small), but it only adds "Drop ahead", "High obstacle ahead" and "Obstacle ahead" for things without a name. None of those happen in the demo and the pitch never mentions drops. If a judge asks about curbs or drop-offs, that's the answer.
 - **Supabase:** Postgres + PostGIS project holding the community obstacle map; the app reports and queries it through RPCs.
 
 **Don't say:** "Python and OpenCV find the crosswalk lines" (in the old script). Veer comes from the phone's motion sensors, not from seeing crosswalk lines. Also the camera is on the **collar**, not the chest.
 
-**Where the models run:** the 2026-12-04 demo build is set up to run both models **on the iPhone** (`EXPO_PUBLIC_STRIDER_LIVE_DETECTOR=phone`); the fallback is the laptop. If asked, say which one the recording used. If you want a line for it: "...and both models run right on the phone."
+**Where the models run:** the 2026-12-04 demo build is set up to run the models **on the iPhone** (`EXPO_PUBLIC_STRIDER_LIVE_DETECTOR=phone`); the fallback is the laptop. If asked, say which one the recording used. If you want a line for it: "...and it runs right on the phone."
 
 ## 3. Notes for the people recording
 
