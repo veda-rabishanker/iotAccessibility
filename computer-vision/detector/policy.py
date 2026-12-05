@@ -269,7 +269,9 @@ def _best(boxes: list[Box]) -> Box:
 
 
 def _select_subject(boxes: list[Box], width: int, height: int) -> Box | None:
-    near = [box for box in boxes if _is_near(box, height)]
+    # Only what reaches into the path: people and things wholly off to one side are not in
+    # the way (outdoors they made a warning every few seconds).
+    near = [box for box in boxes if _is_near(box, height) and _in_path(box, width)]
     if not near:
         return None
 

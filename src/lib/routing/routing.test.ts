@@ -153,7 +153,7 @@ describe('services', () => {
   test('Valhalla edge request and response: route shape in, crosswalk stretches out', () => {
     const req = valhallaAttributesRequest([START, END]);
     assert.deepEqual(req.shape[0], { lat: START.lat, lon: START.lng });
-    assert.equal(req.shape_match, 'edge_walk');
+    assert.equal(req.shape_match, 'walk_or_snap');
     const edges = parseValhallaEdges({
       edges: [
         { use: 'footway', begin_shape_index: 0, end_shape_index: 4 },

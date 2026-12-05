@@ -41,14 +41,18 @@ def bag(x0: float, y0: float, x1: float, y1: float, confidence: float = 0.9) -> 
 
 
 # Near boxes: y1 > 264 and height >= 57.6. Centers: left < 224, right > 416.
-LEFT_PERSON = person(40, 280, 180, 450)
-RIGHT_PERSON = person(460, 280, 600, 450)
+# Side boxes reach into the middle band (224-416 of 640): wholly-side ones stay quiet.
+LEFT_PERSON = person(100, 280, 240, 450)
+FAR_LEFT_PERSON = person(40, 280, 180, 450)
+RIGHT_PERSON = person(400, 280, 540, 450)
+FAR_RIGHT_PERSON = person(460, 280, 600, 450)
 CENTER_PERSON = person(250, 280, 390, 450)
 TOP_PERSON = person(250, 20, 390, 200)
 RIGHT_VEHICLE = vehicle(430, 200, 630, 470)
 CENTER_VEHICLE = vehicle(250, 260, 390, 450)
 CENTER_BAG = bag(280, 300, 360, 420)
-LEFT_BAG = bag(40, 300, 160, 420)
+LEFT_BAG = bag(110, 300, 230, 420)
+FAR_LEFT_BAG = bag(40, 300, 160, 420)
 
 
 def track(box: Box, hits: int = 3, approaching: bool = False, contact: float | None = None) -> TrackView:
@@ -89,6 +93,12 @@ def test_person_on_left_right_empty():
     assert cue.kind == "obstacle"
     assert cue.side == "left"
     assert cue.class_name == "person"
+
+
+def test_person_wholly_off_to_a_side_is_not_in_the_way():
+    for box in (FAR_LEFT_PERSON, FAR_RIGHT_PERSON):
+        cue, _ = after_confirm([box])
+        assert cue.kind == "quiet"
 
 
 def test_person_on_right_left_empty():
@@ -155,7 +165,7 @@ def test_confirmed_track_speaks_with_extra_fields():
     assert cue.confidence == 0.9
     assert cue.distance == "very near"  # bottom of box in the last 10% of the frame
     assert cue.source == "detector"
-    mid, _ = after_confirm([person(40, 280, 180, 400)])
+    mid, _ = after_confirm([person(100, 280, 240, 400)])
     assert mid.distance == "near"
 
 
@@ -201,7 +211,7 @@ def test_anything_in_the_path_closing_in_is_cued():
 
 def test_static_thing_beside_the_path_growing_is_not_closing_in():
     """Things beside the path grow too as you walk past them."""
-    cue, _ = call([track(LEFT_BAG, approaching=True, contact=1.2)], 0.0)
+    cue, _ = call([track(FAR_LEFT_BAG, approaching=True, contact=1.2)], 0.0)
     assert cue.reason != "approaching"
 
 

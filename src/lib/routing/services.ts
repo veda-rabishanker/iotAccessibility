@@ -120,7 +120,7 @@ export function valhallaAttributesRequest(points: readonly LatLng[]) {
   return {
     shape: points.map((p) => ({ lat: p.lat, lon: p.lng })),
     costing: 'pedestrian',
-    shape_match: 'edge_walk', // the shape is one of its own routes, so walk its edges exactly
+    shape_match: 'walk_or_snap', // walks its own route's edges exactly, and map-matches when that fails (it did on campus)
     filters: { attributes: ['edge.use', 'edge.begin_shape_index', 'edge.end_shape_index'], action: 'include' },
   };
 }

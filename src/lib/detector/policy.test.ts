@@ -20,8 +20,11 @@ const vehicle = (x0: number, y0: number, x1: number, y1: number) => box('vehicle
 const bag = (x0: number, y0: number, x1: number, y1: number) => box('bag', 1, x0, y0, x1, y1);
 
 // Near boxes: y1 > 264 and height >= 57.6. Centres: left < 224, right > 416.
-const LEFT_PERSON = person(40, 280, 180, 450);
-const RIGHT_PERSON = person(460, 280, 600, 450);
+// Side boxes reach into the middle band (224-416 of 640): wholly-side ones stay quiet.
+const LEFT_PERSON = person(100, 280, 240, 450);
+const FAR_LEFT_PERSON = person(40, 280, 180, 450);
+const RIGHT_PERSON = person(400, 280, 540, 450);
+const FAR_RIGHT_PERSON = person(460, 280, 600, 450);
 const CENTER_PERSON = person(250, 280, 390, 450);
 const TOP_PERSON = person(250, 20, 390, 200);
 const RIGHT_VEHICLE = vehicle(430, 200, 630, 470);
@@ -113,7 +116,7 @@ test('confirmed track speaks with extra fields', () => {
   assert.equal(cue.confidence, 0.9);
   assert.equal(cue.distance, 'very near');
   assert.equal(cue.source, 'detector');
-  assert.equal(call([person(40, 280, 180, 400)], 0)[0].distance, 'near');
+  assert.equal(call([person(100, 280, 240, 400)], 0)[0].distance, 'near');
 });
 
 test('one second after a spoken cue is holding; five seconds after speaks again', () => {
@@ -264,4 +267,11 @@ test('a still camera hears a named obstacle once', () => {
   assert.equal(again.kind, 'quiet');
   const [moved] = call([CENTER_VEHICLE], 6, s2, { still: false });
   assert.equal(moved.kind, 'obstacle');
+});
+
+test('a person wholly off to a side is not in the way', () => {
+  for (const box of [FAR_LEFT_PERSON, FAR_RIGHT_PERSON]) {
+    const [cue] = call([box], 0);
+    assert.equal(cue.kind, 'quiet');
+  }
 });

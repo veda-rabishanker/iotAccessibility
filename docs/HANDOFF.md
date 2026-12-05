@@ -1,5 +1,7 @@
 # Strider handoff (as of 2026-12-01, `main` at the commit that added this file)
 
+**LATEST REBUILD (2026-12-05, demo day): Priya, see [`HANDOFF-2026-12-05-crosswalk-fix.md`](HANDOFF-2026-12-05-crosswalk-fix.md).** Just `git pull` + `npx expo run:ios --device --configuration Release` (no prebuild): routes now find their crosswalks on campus, and side-of-path warnings are gone.
+
 **REBUILD NEEDED (2026-12-04, evening): Priya, do this before the demo.** This push adds two native modules (`expo-speech-recognition` for "Speak a destination", `react-native-svg` for the icons), so reloading the old build is not enough: the app has to be rebuilt. On the Mac, in the repo:
 1. `git pull` (your ONNX Runtime patch and bundle id `com.priya.strider` are kept).
 2. `npm install`. It runs `patch-package` at the end; the output must include `onnxruntime-react-native@1.24.3 ✔`.

@@ -241,7 +241,9 @@ function best(boxes: Box[]): Box {
 }
 
 function selectSubject(boxes: Box[], width: number, height: number): Box | null {
-  const near = boxes.filter((box) => isNear(box, height));
+  // Only what reaches into the path: people and things wholly off to one side are not in
+  // the way (outdoors they made a warning every few seconds).
+  const near = boxes.filter((box) => isNear(box, height) && inPath(box, width));
   if (near.length === 0) return null;
 
   const ranked = near.filter((box) => box.rank >= 2);
