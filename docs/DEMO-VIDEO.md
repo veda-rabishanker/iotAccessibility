@@ -2,7 +2,7 @@
 
 Checked against `main` at `dd84ac7` (2026-12-04). Screen names and on-screen text below are what the app actually shows.
 
-## 1. Demo voice-over (about 35 seconds, ~95 words)
+## 1. Demo voice-over (Rohan; 0:30 slot, the full text reads ~35 s)
 
 Split screen the whole time: **left = real street, right = phone screen recording.** No persona, nobody acts blind.
 
@@ -13,16 +13,16 @@ Split screen the whole time: **left = real street, right = phone screen recordin
 | 0:13–0:24 | Walker stops at the curb, starts crossing, drifts left on purpose, corrects | **Active session**: banner "Crossing ahead" → "At the curb" → "Crossing: watching your direction", veer arrow appears, then clears | "At the crosswalk, Strider tracks your direction. Drift off line and you'll feel a long-then-short vibration on the wrist telling you to turn back right. Once you're straight, it goes quiet." |
 | 0:24–0:36 | Walker approaches a chair on the sidewalk and steps around it | Amber dot for the chair, then the toast **"Added to Route Alerts: Chair on the sidewalk"** | "On the sidewalk, the camera spots the chair in real time and warns: *chair ahead, keep right.* And because it's something that stays put, it's uploaded to the shared map, so the next person's route already knows it's there." |
 
-Shorter cut if you run long (~30 s): drop "counts every crossing," and "Once you're straight, it goes quiet."
+The full text is ~95 words, about 35 s at a normal pace. To fit the 0:30 slot, drop "counts every crossing," and "Once you're straight, it goes quiet." (or let the video run 35 s).
 
 **Facts behind each line**
 - Route preview shows `12 min · 0.6 mi · 9 crossings`-style summaries, up to 3 route choices labelled like "Recommended" / "Goes around reported obstacles", and numbered alerts from the Supabase map.
 - Veer: the phone's motion sensors (in the trouser pocket) measure sideways drift during a crossing, about 0.75 m off line triggers it. The wristband pattern names the **correction**: drifted left → "long, then short" = turn back right; drifted right → "short, then long" = turn back left. The phone also says "Veering left." and buzzes in the pocket.
 - Obstacle: the live warning is spoken ("Chair ahead. Keep right."). Only things that stay put are filed on the map (chair, bench, bin, barrier, pole, hydrant, branch); people and vehicles never are.
 
-## 2. Tech stack slide (about 17 seconds, ~55 words)
+## 2. Tech stack slide (Rohan; 0:15, ~50 words)
 
-> "Under the hood: an ESP32-CAM on the collar streams video over Wi-Fi to the phone. The app is built in React Native with Expo. An AI model, YOLOE, finds and names obstacles in every frame, and only the ones that stay put go on the map. That map lives in Supabase, and every route is planned around it."
+> "As for our tech stack, the app is built in React Native with Expo. An ESP32-CAM on the collar streams video over Wi-Fi to the phone, where a YOLOE model finds and names obstacles every frame. On the backend, Supabase holds the shared obstacle map that routes are planned around."
 
 **Checked true:**
 - **ESP32-CAM:** AI-Thinker ESP32-CAM, OV2640 sensor, 640×480 at ~10 fps over the phone's hotspot (`computer-vision/firmware/esp32_cam_stream`).
@@ -33,7 +33,7 @@ Shorter cut if you run long (~30 s): drop "counts every crossing," and "Once you
 
 **Don't say:** "Python and OpenCV find the crosswalk lines" (in the old script). Veer comes from the phone's motion sensors, not from seeing crosswalk lines. Also the camera is on the **collar**, not the chest.
 
-**Where the models run:** the 2026-12-04 demo build is set up to run the models **on the iPhone** (`EXPO_PUBLIC_STRIDER_LIVE_DETECTOR=phone`); the fallback is the laptop. If asked, say which one the recording used. If you want a line for it: "...and it runs right on the phone."
+**Where the models run:** the 2026-12-04 demo build is set up to run the models **on the iPhone** (`EXPO_PUBLIC_STRIDER_LIVE_DETECTOR=phone`); the fallback is the laptop. The script says YOLOE runs "on the phone", so **the build used for the recording must have phone detection on** (session helper line names this phone, not the laptop). If the shoot falls back to the laptop, change the line to "...streams video over Wi-Fi, and a YOLOE model finds and names obstacles every frame."
 
 ## 3. Notes for the people recording
 
