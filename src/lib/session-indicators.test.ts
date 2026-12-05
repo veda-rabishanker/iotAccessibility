@@ -9,6 +9,7 @@ import {
   obstacleIndicator,
   ringPoint,
   ringPointAt,
+  parseScene,
   sameScene,
   SCENE_HOLD_MS,
   SCENE_MAX,
@@ -58,26 +59,28 @@ test('a person warning is a person dot (red); anything else is an obstacle dot',
   assert.equal(obstacleIndicator(cue({ className: 'bench' }), 0, 0)?.kind, 'obstacle');
 });
 
-test('scene: confirmed tracks become dots placed across the picture, nearest first', () => {
+test('scene: every tracked box becomes a dot placed across the picture, nearest first', () => {
   const dots = sceneDots([track(1, 'person', 80, 200), track(2, 'chair', 560, 120), track(3, 'pole', 320, 300, 1)], 640);
   assert.deepEqual(
     dots.map((d) => [d.id, d.kind, d.label]),
     [
+      [3, 'obstacle', 'Pole'],
       [1, 'person', 'Person'],
       [2, 'obstacle', 'Chair'],
     ],
   );
-  assert.ok(dots[0].x < 0.2 && dots[1].x > 0.8);
-  assert.equal(dotLabel(dots[0]), 'Person left');
-  assert.equal(dotLabel(dots[1]), 'Chair right');
+  const [, person, chair] = dots;
+  assert.ok(person.x < 0.2 && chair.x > 0.8);
+  assert.equal(dotLabel(person), 'Person left');
+  assert.equal(dotLabel(chair), 'Chair right');
   assert.equal(dotLabel({ label: 'Bench', x: 0.5 }), 'Bench ahead');
 });
 
 test('scene: at most a few dots, the biggest', () => {
-  const many = Array.from({ length: 8 }, (_, i) => track(i, 'chair', 100 + i * 50, 50 + i * 10));
+  const many = Array.from({ length: 12 }, (_, i) => track(i, 'chair', 50 + i * 50, 50 + i * 10));
   const dots = sceneDots(many, 640);
   assert.equal(dots.length, SCENE_MAX);
-  assert.deepEqual(dots.map((d) => d.id), [7, 6, 5, 4]);
+  assert.deepEqual(dots.map((d) => d.id), [11, 10, 9, 8, 7, 6, 5, 4]);
 });
 
 test('scene: a person walking from left to right moves the same dot', () => {
@@ -102,4 +105,21 @@ test('scene: tiny jitter does not count as a change; real movement does', () => 
   const a = sceneDots([track(1, 'person', 320)], 640);
   assert.ok(sameScene(a, sceneDots([track(1, 'person', 322)], 640)));
   assert.ok(!sameScene(a, sceneDots([track(1, 'person', 420)], 640)));
+});
+
+test('laptop scene: parsed into the same dots, nearest first; junk ignored', () => {
+  const dots = parseScene({
+    scene: [
+      { id: 2, class_name: 'chair', x: 0.9, h: 120, approaching: false },
+      { id: 1, class_name: 'person', x: 0.1, h: 300, approaching: true },
+      { id: 'x', class_name: 'pole', x: 0.5 },
+    ],
+  });
+  assert.deepEqual(dots.map((d) => [d.id, d.kind, d.urgent]), [
+    [1, 'person', true],
+    [2, 'obstacle', false],
+  ]);
+  assert.equal(dotLabel(dots[1]), 'Chair right');
+  assert.deepEqual(parseScene({ kind: 'quiet' }), []);
+  assert.deepEqual(parseScene(null), []);
 });

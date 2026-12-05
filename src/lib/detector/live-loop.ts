@@ -5,8 +5,11 @@
  *
  * Per camera frame (each at most once): the detector's boxes go to the tracker, moved by the
  * camera's own shift (`motion.ts`, from a 64x48 thumbnail) with weak boxes only continuing
- * tracks; every `DEPTH_PERIOD_MS` the depth map goes through the corridor check (`depth()`);
- * then the policy picks one cue from the tracks and the latest confirmed depth finding.
+ * tracks; the same thumbnail feeds the looming check (`looming.ts`: the middle of the view
+ * closing in fast, any object); every `DEPTH_PERIOD_MS` the depth map goes through the
+ * corridor check (`depth()`); an abrupt change of the whole view drops depth results from
+ * before it; then the policy picks one cue from the tracks, looming and the latest confirmed
+ * depth finding.
  *
  * Pure logic (no React Native imports) so it runs under `node --test`.
  */
@@ -14,6 +17,7 @@
 import type { LiveCue } from '../live-cues';
 import { analyse, confirm, INITIAL_CONFIRM, type ConfirmState, type DepthMap } from './corridor';
 import { applyHoldMemory } from './hold-memory';
+import { LoomingDetector } from './looming';
 import { estimateShift, prepare, viewDiff, type Gray } from './motion';
 import { decide, INITIAL_POLICY_STATE, type DepthFinding, type PolicyState } from './policy';
 import { Tracker, type TrackView } from './tracker';
@@ -27,6 +31,12 @@ export const DEPTH_PERIOD_MS = 250;
 export const DEPTH_STALE_SECONDS = 0.8;
 /** "The camera hasn't moved": thumbnails differ by less than this (0-255) since the last depth cue. */
 export const STILL_DIFF = 6.0;
+/**
+ * An abrupt change of the whole view between passes (a hand or face entering or leaving, the
+ * camera knocked): depth results from before it are dropped (`pipeline.py`'s SCENE_CUT_DIFF),
+ * so a hand low in the frame cannot confirm a "Drop ahead" after it has gone.
+ */
+export const SCENE_CUT_DIFF = 30.0;
 /** No new camera frame for this long counts as the camera gone (quiet, like the laptop). */
 export const FRAME_STALE_MS = 2000;
 
@@ -55,6 +65,8 @@ export class LiveDetectorLoop {
   private lastObstacle: Cue | null = null;
   private motionRef: Gray | null = null;
   private stillRef: Float32Array | null = null;
+  private prevThumb: Float32Array | null = null;
+  private looming = new LoomingDetector();
   private depthConfirm: ConfirmState = INITIAL_CONFIRM;
   private depthFinding: DepthFinding | null = null;
   private depthTime = -Infinity;
@@ -68,6 +80,8 @@ export class LiveDetectorLoop {
     this.lastObstacle = null;
     this.motionRef = null;
     this.stillRef = null;
+    this.prevThumb = null;
+    this.looming.reset();
     this.forgetDepth();
     this.tracks = [];
     this.shift = [0, 0];
@@ -100,6 +114,8 @@ export class LiveDetectorLoop {
     let cue: Cue;
     if (input.kind === 'boxes') {
       const thumb = input.thumb ?? null;
+      if (thumb && this.prevThumb && viewDiff(thumb, this.prevThumb) > SCENE_CUT_DIFF) this.forgetDepth();
+      this.prevThumb = thumb;
       let shift: [number, number] = [0, 0];
       if (thumb) {
         const motion = prepare(thumb);
@@ -111,14 +127,20 @@ export class LiveDetectorLoop {
       this.tracks = tracks;
       const depth = now - this.depthTime <= DEPTH_STALE_SECONDS ? this.depthFinding : null;
       const still = thumb !== null && this.stillRef !== null && viewDiff(thumb, this.stillRef) < STILL_DIFF;
-      [cue, this.policy] = decide(tracks, depth, input.width, input.height, now, this.policy, still);
+      // Class-free backstop: the middle of the view closing in fast.
+      const looming = thumb ? this.looming.update(thumb, now) : null;
+      [cue, this.policy] = decide(tracks, depth, input.width, input.height, now, this.policy, still, looming);
       if (cue.kind === 'obstacle' && thumb) this.stillRef = thumb;
       if (cue.kind === 'obstacle') cue = { ...cue, timestamp: wallS };
     } else {
       cue = quiet(input.kind);
       // An unusable or missing picture breaks the run of depth passes (`_depth_once`).
       this.forgetDepth();
-      if (input.kind === 'camera-missing') this.motionRef = null;
+      if (input.kind === 'camera-missing') {
+        this.motionRef = null;
+        this.prevThumb = null;
+        this.looming.reset();
+      }
     }
     const [published, remembered] = applyHoldMemory(cue, this.lastObstacle);
     this.lastObstacle = remembered;

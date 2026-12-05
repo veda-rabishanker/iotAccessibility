@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { sendWrist } from '@/hooks/use-wrist';
 import { isUrgent, LiveCueSpeaker, parseLiveCue, POLL_MS, type LiveCue } from '@/lib/live-cues';
+import { parseScene, sameScene, SceneHold, type SceneDot } from '@/lib/session-indicators';
 import { patternForLiveCue } from '@/lib/wrist-cues';
 import { bridgeUrl } from '@/lib/sighting-bridge';
 
@@ -19,7 +20,11 @@ export type LiveCuesStatus = {
   lastAtMs: number | null;
   /** The laptop answers and has camera frames ('on'), answers without a camera, or doesn't. */
   link: 'off' | 'connecting' | 'on' | 'no-camera' | 'no-laptop';
+  /** What the laptop's detector is tracking right now, for the session screen's dots. */
+  scene: SceneDot[];
 };
+
+const NO_SCENE: SceneDot[] = [];
 
 /**
  * Say a live warning and buzz (phone and wristband): urgent ones interrupt other speech and
@@ -47,6 +52,7 @@ export function useLiveCues(enabled: boolean, crossing: boolean): LiveCuesStatus
   const [connected, setConnected] = useState<boolean | null>(null);
   const [cameraMissing, setCameraMissing] = useState(false);
   const [last, setLast] = useState<{ cue: LiveCue; atMs: number } | null>(null);
+  const [scene, setScene] = useState<SceneDot[]>(NO_SCENE);
   const crossingRef = useRef(crossing);
   useEffect(() => {
     crossingRef.current = crossing;
@@ -57,6 +63,15 @@ export function useLiveCues(enabled: boolean, crossing: boolean): LiveCuesStatus
     const speaker = new LiveCueSpeaker();
     let cancelled = false;
     let inFlight = false;
+    const hold = new SceneHold();
+    let shown: SceneDot[] = NO_SCENE;
+    const showScene = (dots: SceneDot[]) => {
+      const next = hold.update(dots, Date.now());
+      if (!sameScene(next, shown)) {
+        shown = next;
+        setScene(next);
+      }
+    };
     const poll = async () => {
       if (inFlight || cancelled) return;
       inFlight = true;
@@ -69,12 +84,16 @@ export function useLiveCues(enabled: boolean, crossing: boolean): LiveCuesStatus
         if (cancelled) return;
         setConnected(true);
         setCameraMissing((data as { reason?: unknown } | null)?.reason === 'camera-missing');
+        showScene(parseScene(data));
         if (cue) {
           deliverLiveCue(cue);
           setLast({ cue, atMs: Date.now() });
         }
       } catch {
-        if (!cancelled) setConnected(false);
+        if (!cancelled) {
+          setConnected(false);
+          showScene([]);
+        }
       } finally {
         clearTimeout(timer);
         inFlight = false;
@@ -84,11 +103,12 @@ export function useLiveCues(enabled: boolean, crossing: boolean): LiveCuesStatus
     return () => {
       cancelled = true;
       clearInterval(interval);
+      setScene(NO_SCENE);
     };
   }, [enabled]);
 
-  if (!enabled) return { text: '', last: null, lastAtMs: null, link: 'off' };
-  if (!LAPTOP_URL) return { text: 'Camera warnings: no laptop address.', last: null, lastAtMs: null, link: 'no-laptop' };
+  if (!enabled) return { text: '', last: null, lastAtMs: null, link: 'off', scene: NO_SCENE };
+  if (!LAPTOP_URL) return { text: 'Camera warnings: no laptop address.', last: null, lastAtMs: null, link: 'no-laptop', scene: NO_SCENE };
   const link = connected === null ? 'connecting' : !connected ? 'no-laptop' : cameraMissing ? 'no-camera' : 'on';
   const state = { connecting: 'connecting…', on: 'on', 'no-camera': 'laptop has no camera picture', 'no-laptop': 'laptop not answering' }[link];
   return {
@@ -96,5 +116,6 @@ export function useLiveCues(enabled: boolean, crossing: boolean): LiveCuesStatus
     text: `Camera warnings: ${state}.${last ? ` Last: ${last.cue.speech}` : ''}`,
     last: last?.cue ?? null,
     lastAtMs: last?.atMs ?? null,
+    scene,
   };
 }

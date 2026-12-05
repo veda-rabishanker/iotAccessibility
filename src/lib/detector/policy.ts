@@ -7,8 +7,8 @@
  *
  * Choosing, most urgent first (only the winner is cued):
  * 1. something closing in: a tracked box growing fast that is a person/vehicle anywhere, or
- *    anything else in the walking path; else the view itself growing fast (`looming.py`,
- *    laptop only for now: the phone passes `looming = null`)
+ *    anything else in the walking path; else the view itself growing fast (`looming.py` /
+ *    `looming.ts`)
  * 2. drop (depth)
  * 3. the NEAREST of: head height (depth), a named obstacle in the path, or (only with no
  *    named one) an unnamed obstacle in the path (depth). "Very near" beats "near"; on a tie,
@@ -49,7 +49,7 @@ const ALWAYS_FIRST_VERY_NEAR = 2;
 
 /** `corridor.py`'s DepthFinding; always null on the phone for now. */
 export type DepthFinding = { kind: 'drop' | 'head' | 'path'; strength: number };
-/** `looming.py`'s LoomingFinding; always null on the phone for now. */
+/** `looming.py` / `looming.ts`'s LoomingFinding. */
 export type LoomingFinding = { side: string; secondsToContact: number };
 
 type Key = string;

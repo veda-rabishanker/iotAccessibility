@@ -163,10 +163,10 @@ export default function SessionScreen() {
   }, [latestMs]);
   const now = Math.max(nowMs, latestMs);
   const obstacle = walking ? obstacleIndicator(newestCue.cue, newestCue.atMs, now) : null;
-  // Dots: everything the phone's camera is tracking, for as long as it is in view and
-  // following it left and right. Without that (laptop camera, demo script), the last spoken
-  // warning for a few seconds.
-  const scene = walking ? onPhone.scene : [];
+  // Dots: everything the detector (this phone's, or the laptop's) is tracking, for as long as
+  // it is in view, following it left and right. With nothing tracked (or the demo script),
+  // the last spoken warning for a few seconds.
+  const scene = !walking ? [] : onPhone.ready ? onPhone.scene : live.scene;
   const stageDots: StageDot[] =
     scene.length > 0
       ? scene.map((d) => ({ key: `t${d.id}`, x: d.x, kind: d.kind, urgent: d.urgent }))

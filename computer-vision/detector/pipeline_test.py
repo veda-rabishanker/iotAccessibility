@@ -146,3 +146,25 @@ def test_control_url_targets_port_80_of_the_stream_host():
     assert control_url("http://172.20.10.6:81/stream", True) == "http://172.20.10.6/control?flip=1"
     assert control_url("http://strider-cam.local:81/stream", False) == "http://strider-cam.local/control?flip=0"
     assert control_url("not a url", True) is None
+
+
+def test_scene_lists_every_tracked_box_across_the_picture():
+    from policy import Box
+    from tracker import TrackView
+
+    person = TrackView(1, Box("person", 3, 0.9, 0, 0, 64, 300), hits=5, approaching=True, seconds_to_contact=2.0)
+    chair = TrackView(2, Box("chair", 2, 0.8, 560, 200, 640, 330), hits=4, approaching=False, seconds_to_contact=None)
+    new = TrackView(3, Box("pole", 2, 0.8, 300, 0, 340, 300), hits=1, approaching=False, seconds_to_contact=None)
+    scene = pipeline_mod.scene_of([person, chair, new], 640)
+    assert [s["id"] for s in scene] == [1, 2, 3]  # a new track (1 hit) shows too
+    assert scene[0] == {"id": 1, "class_name": "person", "x": 0.05, "h": 300, "approaching": True}
+    assert scene[1]["x"] == 0.938 and scene[1]["class_name"] == "chair"
+
+
+def test_snapshot_drops_a_stale_scene(monkeypatch):
+    p = Pipeline()
+    p._scene = [{"id": 1, "class_name": "chair", "x": 0.5, "h": 100, "approaching": False}]
+    p._scene_time = pipeline_mod.time.time()
+    assert len(p.snapshot()["scene"]) == 1
+    p._scene_time -= pipeline_mod.SCENE_STALE_SECONDS + 0.1
+    assert p.snapshot()["scene"] == []

@@ -3,7 +3,7 @@
 **REBUILD NEEDED (2026-12-04, evening): Priya, do this before the demo.** This push adds two native modules (`expo-speech-recognition` for "Speak a destination", `react-native-svg` for the icons), so reloading the old build is not enough: the app has to be rebuilt. On the Mac, in the repo:
 1. `git pull` (your ONNX Runtime patch and bundle id `com.priya.strider` are kept).
 2. `npm install`. It runs `patch-package` at the end; the output must include `onnxruntime-react-native@1.24.3 ✔`.
-3. The model files must still be in `computer-vision/detector/weights/`: `yoloe26n_walk.onnx` and `yoloe26n_walk.json` (the ones Arnav sent; gitignored).
+3. The model files must be in `computer-vision/detector/weights/` (gitignored, sent by Arnav): `yoloe26n_walk.onnx`, `yoloe26n_walk.json`, and since 2026-12-04 evening `depth_phone.onnx` (97 MB, the phone's depth model; made with `tools/export_depth.py`). With it, the phone matches the laptop: detector + depth ("Obstacle ahead", "High obstacle ahead", "Drop ahead") + looming ("Watch out, ahead"). After adding it, step 5 (prebuild) must run again; check `ios/Strider/depth_phone.onnx` exists.
 4. `.env.local` in the repo root: the two Supabase values, plus `EXPO_PUBLIC_STRIDER_LIVE_DETECTOR=phone` (detection runs on the phone for the demo, no laptop).
 5. `npx expo prebuild --platform ios --clean`, then check that `ios/Strider/yoloe26n_walk.onnx` exists.
 6. Plug in the iPhone, then `npx expo run:ios --device --configuration Release` (the demo uses a release build: the JavaScript and the `.env.local` values are built into the app, so no Metro server is needed, and **every code change needs this step again**; `prebuild` only again when native modules or `app.json` plugins/permissions change).

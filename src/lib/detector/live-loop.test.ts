@@ -7,6 +7,7 @@ import { test } from 'node:test';
 
 import { LiveCueSpeaker } from '../live-cues';
 import { LiveDetectorLoop, NewestFrame, toLiveCue } from './live-loop';
+import { scene, view } from './looming-fixture';
 import { rgbaToDepthTensor, rgbaToGray, rgbaToTensor } from './preprocess';
 import { statsAreUsable } from './quality';
 import type { Box } from './types';
@@ -227,4 +228,52 @@ test('rgbaToDepthTensor applies ImageNet mean and std per channel, CHW', () => {
 test('rgbaToGray uses OpenCV grey weights', () => {
   const g = rgbaToGray(new Uint8Array([255, 0, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]), 3);
   assert.deepEqual(Array.from(g), [76, 29, 255]);
+});
+
+test('looming: walking straight at something unnamed warns "Watch out, ahead." on the phone too', () => {
+  const loop = new LiveDetectorLoop();
+  const s = scene(3);
+  const cues = Array.from({ length: 10 }, (_, i) => {
+    const t = i * 0.125;
+    const thumb = view(s, 2.4 / (2.4 - 1.2 * t));
+    return loop.step({ kind: 'boxes', boxes: [], width: 640, height: 480, thumb }, t, 1000 + t);
+  });
+  const said = cues.filter((c) => c.kind === 'obstacle');
+  assert.ok(said.length > 0, 'expected a looming warning');
+  assert.equal(said[0].speech, 'Watch out, ahead.');
+  assert.equal(said[0].reason, 'approaching');
+  assert.equal(said[0].source, 'looming');
+});
+
+test('looming: standing still in front of something says nothing', () => {
+  const loop = new LiveDetectorLoop();
+  const thumb = view(scene(3), 1.0);
+  for (let i = 0; i < 12; i++) {
+    const t = i * 0.125;
+    assert.equal(loop.step({ kind: 'boxes', boxes: [], width: 640, height: 480, thumb }, t, t).kind, 'quiet');
+  }
+});
+
+test('an abrupt change of the whole view drops depth findings from before it', () => {
+  const loop = new LiveDetectorLoop();
+  const bright = new Float32Array(64 * 48).fill(200);
+  const dark = new Float32Array(64 * 48).fill(40);
+  // corridor.test.ts's "close thing at head height": receding ground, a near block up high.
+  const [mw, mh] = [160, 120];
+  const near = new Float64Array(mw * mh);
+  for (let y = 0; y < mh; y++) {
+    const row = y / (mh - 1);
+    for (let x = 0; x < mw; x++) near[y * mw + x] = 0.6 * (0.05 + 0.95 * (row > 0.4 ? (row - 0.4) / 0.6 : 0));
+  }
+  for (let y = 5; y < 45; y++) for (let x = 55; x < 105; x++) near[y * mw + x] = 1;
+  let confirmed = null;
+  for (let i = 0; i < 3; i++) {
+    confirmed = loop.depth({ data: near, width: mw, height: mh }, [], mw, mh, i * 0.1).confirmed;
+    loop.step({ kind: 'boxes', boxes: [], width: 640, height: 480, thumb: bright }, i * 0.1, i * 0.1);
+  }
+  // The view cuts (a hand over the lens): whatever depth had is forgotten.
+  const cue = loop.step({ kind: 'boxes', boxes: [], width: 640, height: 480, thumb: dark }, 0.35, 0.35);
+  assert.ok(confirmed, "the depth map should give a confirmed finding first");
+  assert.notEqual(cue.source, "depth");
+  assert.equal((loop as unknown as { depthFinding: unknown }).depthFinding, null);
 });

@@ -41,8 +41,8 @@ export type CrossingAssistStatus = {
  * With a planned `route`, it watches GPS: it says "Crossing ahead" 25 m before each
  * crossing (along the route, only with a good fix) and "At the crossing" when the walker
  * stops at the kerb, and only arms near one, so a stop at a shop door does not start a
- * crossing. GPS speed and the crossing's length feed the drift estimate. If location is
- * off or unavailable, any stop arms it.
+ * crossing. GPS speed and the crossing's length feed the drift estimate. Without a route
+ * with crossings, or without location, it never arms: crossing help only at real crosswalks.
  */
 export function useCrossingAssist(
   enabled: boolean,
@@ -134,15 +134,14 @@ export function useCrossingAssist(
       );
       setStatus((s) => ({ ...s, state: assist.current.state, lastCue: null, lastCueAtMs: null, error: null }));
 
-      // Route-aware arming: only near the route's crossings, while GPS works.
+      // Arming only at real crosswalks: near one of the route's crossings, by GPS. Without a
+      // route with crossings, or without location (indoors), it never starts a crossing, so a
+      // stop in a hallway is not taken for a curb.
+      assist.current.armed = false;
       if (!crossings || crossings.length === 0) return;
-      assist.current.armed = false; // until GPS shows a crossing nearby
       try {
         const { granted } = await Location.requestForegroundPermissionsAsync();
-        if (!granted) {
-          assist.current.armed = true; // location refused: fall back to arming on any stop
-          return;
-        }
+        if (!granted) return; // location refused: no crosswalks known, so never armed
         if (cancelled) return;
         const announcer = new CrossingAnnouncer(route?.points ?? [], crossings);
         const watch = await Location.watchPositionAsync(
@@ -170,7 +169,7 @@ export function useCrossingAssist(
         if (cancelled) watch.remove();
         else subscriptions.push(watch);
       } catch {
-        assist.current.armed = true; // no location: fall back to arming on any stop
+        // No location: no crosswalks known, so never armed.
       }
     })();
 

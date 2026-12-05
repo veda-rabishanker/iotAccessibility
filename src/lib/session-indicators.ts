@@ -12,7 +12,6 @@
  * Pure logic (no React Native imports) so it runs under `node --test`.
  */
 
-import { CONFIRM_HITS } from './detector/tracker';
 import { isUrgent, type LiveCue } from './live-cues';
 
 export const SHOW_MS = 3500;
@@ -68,7 +67,7 @@ export function kindOf(className: string | null | undefined): DotKind {
 export type SceneDot = { id: number; kind: DotKind; x: number; urgent: boolean; label: string };
 
 /** At most this many dots, the biggest (nearest) first. */
-export const SCENE_MAX = 4;
+export const SCENE_MAX = 8;
 /** A dot stays this long after its track was last seen, so a missed frame doesn't blink it. */
 export const SCENE_HOLD_MS = 600;
 /** Positions snap to this step so the screen redraws only when something really moves. */
@@ -81,10 +80,12 @@ type TrackLike = {
   box: { className: string; x0: number; x1: number; y0: number; y1: number };
 };
 
-/** Confirmed tracks in this frame as dots, biggest (nearest) first. */
+/**
+ * Everything tracked in this frame (what the detector draws, not only confirmed tracks) as
+ * dots, biggest (nearest) first. Spoken warnings still need confirmed tracks (policy).
+ */
 export function sceneDots(tracks: readonly TrackLike[], width: number): SceneDot[] {
-  return tracks
-    .filter((t) => t.hits >= CONFIRM_HITS)
+  return [...tracks]
     .sort((a, b) => b.box.y1 - b.box.y0 - (a.box.y1 - a.box.y0))
     .slice(0, SCENE_MAX)
     .map((t) => {
@@ -144,4 +145,26 @@ export function ringPointAt(x: number, radius: number): { x: number; y: number }
 /** Where a spoken cue's side sits across the picture (for drawing it like a scene dot). */
 export function sideX(side: IndicatorSide): number {
   return side === 'left' ? 0 : side === 'right' ? 1 : 0.5;
+}
+
+/**
+ * The laptop's published scene (`/api/cue` → `scene`: confirmed tracks with id, class_name,
+ * x across the picture 0..1, box height h, approaching) as dots, the same way as the phone's.
+ */
+export function parseScene(data: unknown): SceneDot[] {
+  const raw = (data as { scene?: unknown } | null)?.scene;
+  if (!Array.isArray(raw)) return [];
+  const tracks: TrackLike[] = [];
+  for (const item of raw) {
+    const t = item as { id?: unknown; class_name?: unknown; x?: unknown; h?: unknown; approaching?: unknown };
+    if (typeof t.id !== 'number' || typeof t.class_name !== 'string' || typeof t.x !== 'number') continue;
+    const h = typeof t.h === 'number' ? t.h : 0;
+    tracks.push({
+      trackId: t.id,
+      hits: 1,
+      approaching: t.approaching === true,
+      box: { className: t.class_name, x0: t.x, x1: t.x, y0: 0, y1: h },
+    });
+  }
+  return sceneDots(tracks, 1);
 }

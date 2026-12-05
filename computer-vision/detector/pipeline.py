@@ -39,7 +39,7 @@ from looming import LoomingDetector, shrink
 from motion import THUMB, estimate_shift, prepare
 from policy import Box, Cue, PolicyState, decide, quiet
 from quality import frame_is_usable
-from tracker import LOW_CONFIDENCE_MIN, Tracker
+from tracker import LOW_CONFIDENCE_MIN, Tracker, TrackView
 from vocab import COCO, WALK, Vocabulary, prompts_match
 from webcam import open_webcam
 from yolo import CONFIDENCE_MIN, Detections, letterbox, predictions_to_boxes
@@ -179,6 +179,26 @@ class MjpegReader:
             self._response = None
 
 
+# The published scene is dropped once this old (no detector pass: camera gone, unsteady).
+SCENE_STALE_SECONDS = 1.0
+
+
+def scene_of(tracks: list[TrackView], width: int) -> list[dict]:
+    """Every tracked box in this frame (what the stream draws) for the phone's session dots: id,
+    class, where across the picture (0 = left edge, 1 = right), box height in pixels (nearest
+    first on the phone), approaching. Not only confirmed tracks: the dots show anything seen."""
+    return [
+        {
+            "id": t.track_id,
+            "class_name": t.box.class_name,
+            "x": round(min(1.0, max(0.0, (t.box.x0 + t.box.x1) / 2 / width)), 3),
+            "h": round(t.box.y1 - t.box.y0, 1),
+            "approaching": t.approaching,
+        }
+        for t in tracks
+    ]
+
+
 class Pipeline:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -209,6 +229,8 @@ class Pipeline:
         self._tracker = Tracker()
         self._looming = LoomingDetector()
         self._boxes: list[Box] = []
+        self._scene: list[dict] = []
+        self._scene_time = 0.0
         # Recent live results, shared with the map bridge (it runs no model of its own).
         self._detections: deque[Detections] = deque(maxlen=DETECTIONS_KEPT)
         self._detections_seq = 0
@@ -336,6 +358,7 @@ class Pipeline:
                 "overlay": self._overlay,
                 "mode": self._mode,
                 "camera": self._source,
+                "scene": list(self._scene) if time.time() - self._scene_time < SCENE_STALE_SECONDS else [],
                 "jpeg": self._jpeg,
             }
 
@@ -554,6 +577,8 @@ class Pipeline:
             if cue.kind == "obstacle":
                 self._still_ref = thumb
             self._boxes = boxes
+            self._scene = scene_of(tracks, frame.shape[1])
+            self._scene_time = time.time()
             # For the map bridge: a tuple of frozen boxes, no frame copy, nothing heavy here.
             self._detections_seq += 1
             self._detections.append(Detections(self._detections_seq, now,
