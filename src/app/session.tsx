@@ -5,7 +5,7 @@ import { AccessibilityInfo, Alert, Pressable, ScrollView, StyleSheet, Text, useW
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { CameraFrameSource } from '@/components/camera-frame-source';
-import { IndicatorCaption, SessionStage, type StageState } from '@/components/session-stage';
+import { IndicatorCaption, SessionStage, type StageDot, type StageState } from '@/components/session-stage';
 import { ActionButton } from '@/components/strider-ui';
 import { colors, screenGlow, spacing, type } from '@/constants/strider-theme';
 import { useCrossingAssist } from '@/hooks/use-crossing-assist';
@@ -21,7 +21,15 @@ import { sendWrist, useWristSession } from '@/hooks/use-wrist';
 import type { LiveCue } from '@/lib/live-cues';
 import { getLiveDetectorSource, type LiveDetectorSource } from '@/lib/live-detector-setting';
 import { getActiveRoute } from '@/lib/routing/active-route';
-import { obstacleIndicator, SHOW_MS, veerIndicator } from '@/lib/session-indicators';
+import {
+  dotLabel,
+  obstacleIndicator,
+  type ObstacleIndicator,
+  SHOW_MS,
+  sideOf,
+  sideX,
+  veerIndicator,
+} from '@/lib/session-indicators';
 
 type Phase = 'active' | 'paused' | 'completed';
 
@@ -36,7 +44,6 @@ const CROSSING_TEXT = {
 const MODE_TITLES: Record<string, string> = {
   general: 'General guidance',
   crosswalk: 'Crosswalk assistance',
-  depth: 'Depth perception',
 };
 /** How long "Added to Route Alerts" stays on screen (ms). */
 const REPORT_SHOW_MS = 6000;
@@ -148,14 +155,9 @@ export default function SessionScreen() {
     { cue: demo.cue, atMs: demo.cueAtMs },
   ];
   const newestCue = cueSources.reduce((a, b) => ((b.atMs ?? -1) > (a.atMs ?? -1) ? b : a));
-  const driftSources = [
-    { side: crossing.lastCue?.side ?? null, atMs: crossing.lastCueAtMs },
-    { side: demo.drift, atMs: demo.driftAtMs },
-  ];
-  const newestDrift = driftSources.reduce((a, b) => ((b.atMs ?? -1) > (a.atMs ?? -1) ? b : a));
   // Re-render when an indicator should disappear.
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const latestMs = Math.max(newestCue.atMs ?? 0, newestDrift.atMs ?? 0);
+  const latestMs = Math.max(newestCue.atMs ?? 0, demo.driftAtMs ?? 0);
   useEffect(() => {
     if (!latestMs) return undefined;
     const timer = setTimeout(() => setNowMs(Date.now()), Math.max(0, latestMs + SHOW_MS - Date.now()) + 50);
@@ -163,7 +165,26 @@ export default function SessionScreen() {
   }, [latestMs]);
   const now = Math.max(nowMs, latestMs);
   const obstacle = walking ? obstacleIndicator(newestCue.cue, newestCue.atMs, now) : null;
-  const veer = walking ? veerIndicator(newestDrift.side, newestDrift.atMs, now) : null;
+  // Dots: everything the phone's camera is tracking, for as long as it is in view and
+  // following it left and right. Without that (laptop camera, demo script), the last spoken
+  // warning for a few seconds.
+  const scene = walking ? onPhone.scene : [];
+  const stageDots: StageDot[] =
+    scene.length > 0
+      ? scene.map((d) => ({ key: `t${d.id}`, x: d.x, kind: d.kind, urgent: d.urgent }))
+      : obstacle
+        ? [{ key: 'cue', x: sideX(obstacle.side), kind: obstacle.kind, urgent: obstacle.urgent }]
+        : [];
+  const nearest = scene[0];
+  const caption: ObstacleIndicator | null =
+    obstacle ??
+    (nearest ? { side: sideOf(nearest.x), kind: nearest.kind, urgent: nearest.urgent, label: dotLabel(nearest) } : null);
+  // Veer arrow: from the "Veering" cue until the walker is back near the line.
+  const veer = !walking
+    ? null
+    : crossing.veering
+      ? { side: crossing.veering, label: `Drifting ${crossing.veering}` }
+      : veerIndicator(demo.drift, demo.driftAtMs, now);
 
   // Camera warnings about things that stay put (a chair...) go on the shared map.
   const report = useSessionReports(walking, newestCue.cue, newestCue.atMs, walkFix.fix);
@@ -318,9 +339,9 @@ export default function SessionScreen() {
         ) : null}
 
         <Pressable accessible={false} delayLongPress={800} onLongPress={walking ? runDemo : undefined}>
-          <SessionStage compact={largeText} obstacle={obstacle} state={stageState} veer={veer} />
+          <SessionStage compact={largeText} dots={stageDots} state={stageState} veer={veer} />
         </Pressable>
-        <IndicatorCaption obstacle={obstacle} veer={veer} />
+        <IndicatorCaption obstacle={caption} veer={veer} />
         {reportShown ? (
           <View accessible style={[styles.reportChip, !report.ok && styles.reportChipBad]}>
             <Text allowFontScaling style={styles.reportText}>
@@ -338,7 +359,7 @@ export default function SessionScreen() {
 
       <View style={styles.dock}>
         {phase === 'completed' ? (
-          <ActionButton label="Give feedback" onPress={() => router.replace('/feedback' as never)} />
+          <ActionButton label="Back to home" onPress={() => router.replace('/home' as never)} />
         ) : (
           <>
             {cameraLost ? (
@@ -368,7 +389,7 @@ export default function SessionScreen() {
               />
             )}
             <ActionButton
-              accessibilityHint="Ends the session and opens route feedback."
+              accessibilityHint="Ends guidance for this walk."
               icon={<View accessibilityElementsHidden style={styles.stopGlyph} />}
               label="Stop session"
               onPress={stopSession}

@@ -2,12 +2,12 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { Icon, type IconName } from '@/components/icon';
 import { ActionButton, Body, BottomTabs, Heading, Screen } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
 import {
   distanceShort,
   distanceSpoken,
-  kindIcon,
   obstacleDetail,
   obstacleSpoken,
   obstacleTitle,
@@ -21,7 +21,7 @@ type AlertList = 'nearby' | 'routes';
 
 type Alert = {
   id: string;
-  icon: string;
+  icon: IconName;
   title: string;
   detail: string;
   accessibilityLabel: string;
@@ -32,12 +32,23 @@ const NEAR_RADIUS_M = 800;
 /** How far off a saved route an obstacle can be and still count as on it. */
 const ROUTE_CORRIDOR_M = 20;
 
+/** Design icons per obstacle kind. */
+const KIND_ICON: Record<MappedObstacle['kind'], IconName> = {
+  overhead: 'overhead',
+  pole: 'alert',
+  barrier: 'cone',
+  construction: 'cone',
+  'blocked-sidewalk': 'ban',
+  surface: 'curb',
+  other: 'alert',
+};
+
 const listNames: Record<AlertList, string> = { nearby: 'Near me', routes: 'My routes' };
 
 function toAlert(o: MappedObstacle, nowMs: number, extraShort: string[], extraSpoken: string[]): Alert {
   return {
     id: o.id,
-    icon: kindIcon(o.kind),
+    icon: KIND_ICON[o.kind],
     title: obstacleTitle(o),
     detail: obstacleDetail(o, nowMs, extraShort),
     accessibilityLabel: obstacleSpoken(o, nowMs, extraSpoken),
@@ -153,7 +164,7 @@ export default function CommunityScreen() {
         <ActionButton
           label="Read alerts aloud"
           accessibilityHint="Reads the alerts in this list."
-          icon={<SpeakerIcon />}
+          icon={<Icon name="volume" size={22} color={colors.ink} />}
           onPress={() => AccessibilityInfo.announceForAccessibility(current.announcement)}
           style={styles.readButton}
         />
@@ -169,7 +180,7 @@ export default function CommunityScreen() {
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             style={styles.iconBox}>
-            <Text style={styles.alertIcon}>{alert.icon}</Text>
+            <Icon name={alert.icon} size={24} color={colors.primary} />
           </View>
           <View
             accessibilityElementsHidden
@@ -197,15 +208,6 @@ export default function CommunityScreen() {
       <View style={styles.flexSpacer} />
       <BottomTabs selected="community" />
     </Screen>
-  );
-}
-
-function SpeakerIcon() {
-  return (
-    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.speaker}>
-      <View style={styles.speakerBody} />
-      <View style={styles.speakerWave} />
-    </View>
   );
 }
 
@@ -268,25 +270,6 @@ const styles = StyleSheet.create({
   summaryHeading: { fontSize: type.title, lineHeight: 34, fontWeight: '800' },
   summaryCaption: { fontSize: type.caption, lineHeight: 22 },
   readButton: { borderRadius: radii.pill, marginTop: 2 },
-  speaker: { width: 26, height: 22, flexDirection: 'row', alignItems: 'center' },
-  speakerBody: {
-    width: 8,
-    height: 10,
-    backgroundColor: colors.base,
-    borderTopLeftRadius: 2,
-    borderBottomLeftRadius: 2,
-  },
-  speakerWave: {
-    width: 10,
-    height: 10,
-    marginLeft: -2,
-    borderTopWidth: 6,
-    borderBottomWidth: 6,
-    borderLeftWidth: 8,
-    borderTopColor: 'transparent',
-    borderBottomColor: 'transparent',
-    borderLeftColor: colors.base,
-  },
   alertRow: {
     minHeight: 88,
     flexDirection: 'row',
@@ -307,7 +290,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  alertIcon: { color: colors.primary, fontSize: 28, lineHeight: 32, fontWeight: '700' },
   alertCopy: { flex: 1, gap: 2 },
   alertTitle: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '800' },
   alertDetail: { color: colors.textSecondary, fontSize: type.caption, lineHeight: 22 },

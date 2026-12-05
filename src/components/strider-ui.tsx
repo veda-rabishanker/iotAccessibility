@@ -4,6 +4,7 @@ import type { PropsWithChildren, ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, type TextStyle, View, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { Icon, type IconName } from '@/components/icon';
 import { colors, primaryGradient, radii, screenGlow, spacing, type } from '@/constants/strider-theme';
 
 export function Screen({ children, scroll = true, bottomInset = 20 }: PropsWithChildren<{ scroll?: boolean; bottomInset?: number }>) {
@@ -34,7 +35,7 @@ export function ActionButton({ label, onPress, icon, accessibilityHint, disabled
 }
 
 export function BackButton({ fallback = '/home' }: { fallback?: string }) {
-  return <ActionButton label="Back" accessibilityHint="Returns to the previous screen" onPress={() => (router.canGoBack() ? router.back() : router.replace(fallback as never))} icon={<Text style={styles.backIcon}>‹</Text>} tone="outline" style={styles.backButton} />;
+  return <ActionButton label="Back" accessibilityHint="Returns to the previous screen" onPress={() => (router.canGoBack() ? router.back() : router.replace(fallback as never))} icon={<Icon name="back" size={22} color={colors.text} />} tone="outline" style={styles.backButton} />;
 }
 
 const striderLogo = require('@/assets/images/strider-logo.png');
@@ -65,22 +66,20 @@ export function LogoMark({ size = 92 }: { size?: number; showSignal?: boolean; c
   );
 }
 
-const navHome = require('@/assets/images/tabIcons/nav-home.png');
-const navAlerts = require('@/assets/images/tabIcons/nav-alerts.png');
 
 /** Design tab bar: Home and Route Alerts (the community obstacle list). */
 export function BottomTabs({ selected }: { selected: 'home' | 'community' }) {
   return (
     <View accessibilityRole="tablist" style={styles.tabs}>
-      <Tab label="Home" selected={selected === 'home'} onPress={() => router.replace('/home' as never)} icon={navHome} />
-      <Tab label="Route Alerts" selected={selected === 'community'} onPress={() => router.replace('/community' as never)} icon={navAlerts} />
+      <Tab label="Home" selected={selected === 'home'} onPress={() => router.replace('/home' as never)} icon="home" />
+      <Tab label="Route Alerts" selected={selected === 'community'} onPress={() => router.replace('/community' as never)} icon="bell" />
     </View>
   );
 }
-function Tab({ label, selected, onPress, icon }: { label: string; selected: boolean; onPress: () => void; icon: number }) {
+function Tab({ label, selected, onPress, icon }: { label: string; selected: boolean; onPress: () => void; icon: IconName }) {
   return (
     <Pressable accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected }} onPress={onPress} style={[styles.tab, selected && styles.tabSelected]}>
-      <Image accessibilityElementsHidden contentFit="contain" source={icon} style={styles.tabIcon} />
+      <Icon name={icon} size={26} color={selected ? colors.primary : colors.textSecondary} />
       <Text allowFontScaling style={[styles.tabText, selected && styles.tabTextSelected]}>{label}</Text>
     </Pressable>
   );
@@ -100,8 +99,8 @@ const styles = StyleSheet.create({
   action: { minHeight: 64, borderRadius: radii.md, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   primaryButton: { backgroundColor: colors.primary, backgroundImage: primaryGradient, boxShadow: '0 10px 26px rgba(60,230,210,0.22)' }, outlineButton: { backgroundColor: colors.raised }, pauseButton: { backgroundColor: colors.pause }, stopButton: { backgroundColor: colors.stop },
   actionText: { color: colors.ink, fontSize: 20, fontWeight: '800', textAlign: 'center' }, outlineText: { color: colors.text }, pauseText: { color: colors.pauseInk }, stopText: { color: colors.stopInk }, pressed: { opacity: 0.78, transform: [{ scale: 0.99 }] }, disabled: { opacity: 0.5 },
-  backButton: { minHeight: 52, alignSelf: 'flex-start', paddingHorizontal: 18, borderRadius: 18 }, backIcon: { color: colors.text, fontSize: 36, lineHeight: 32 },
-  tabs: { minHeight: 80, flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 8, paddingBottom: 6, backgroundColor: '#07171A', marginHorizontal: -spacing.lg, marginBottom: -20 }, tab: { flex: 1, minHeight: 64, borderRadius: 20, alignItems: 'center', justifyContent: 'center', gap: 3 }, tabSelected: { backgroundColor: '#12373A' }, tabIcon: { width: 30, height: 28 }, tabText: { color: colors.textSecondary, fontSize: 17, fontWeight: '700' }, tabTextSelected: { color: colors.primary, fontWeight: '800' },
+  backButton: { minHeight: 52, alignSelf: 'flex-start', paddingHorizontal: 18, borderRadius: 18 },
+  tabs: { minHeight: 80, flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 8, paddingBottom: 6, backgroundColor: '#07171A', marginHorizontal: -spacing.lg, marginBottom: -20 }, tab: { flex: 1, minHeight: 64, borderRadius: 20, alignItems: 'center', justifyContent: 'center', gap: 3 }, tabSelected: { backgroundColor: '#12373A' }, tabText: { color: colors.textSecondary, fontSize: 17, fontWeight: '700' }, tabTextSelected: { color: colors.primary, fontWeight: '800' },
   check: { width: 30, height: 30, borderRadius: 15, borderWidth: 3, borderColor: colors.primary, alignItems: 'center', justifyContent: 'center' }, checkSelected: { backgroundColor: colors.logoInner, borderColor: colors.base }, checkGlyph: { color: colors.primary, fontSize: 22, fontWeight: '900', lineHeight: 24 },
   map: { height: 370, marginHorizontal: -spacing.lg, marginTop: -spacing.sm, backgroundColor: colors.logoInner, overflow: 'hidden' }, mapVertical: { position: 'absolute', top: 0, bottom: 0, width: 16, backgroundColor: '#17675F' }, mapHorizontal: { position: 'absolute', left: 0, right: 0, height: 16, backgroundColor: '#17675F' },
 });

@@ -14,6 +14,9 @@ import {
   type LoopInput,
 } from '@/lib/detector/live-loop';
 import { isUrgent, LiveCueSpeaker, type LiveCue } from '@/lib/live-cues';
+import { sameScene, SceneHold, sceneDots, type SceneDot } from '@/lib/session-indicators';
+
+const NO_SCENE: SceneDot[] = [];
 
 /** Look for a frame to run this often; the gate itself limits passes to 8 Hz. */
 const TICK_MS = 20;
@@ -74,6 +77,9 @@ export type OnDeviceCuesStatus = {
   /** The last few warnings spoken (or, when muted, that would have been), newest first. */
   spoken: SpokenEntry[];
   onFrame: (dataUrl: string) => void;
+  /** What is in view right now (confirmed tracks), for the session screen's dots. Updated
+   * only when something appears, leaves or moves. */
+  scene: SceneDot[];
   /** Only with `{ preview: true }`: updated after every detector pass (up to 8 Hz). */
   preview: DetectionPreview | null;
   timing: DetectorTiming | null;
@@ -115,6 +121,7 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean, options: On
   const [last, setLast] = useState<LiveCue | null>(null);
   const [spoken, setSpoken] = useState<SpokenEntry[]>([]);
   const [timing, setTiming] = useState<DetectorTiming | null>(null);
+  const [scene, setScene] = useState<SceneDot[]>([]);
   const runtimeRef = useRef<DetectorRuntime | null>(null);
   const gateRef = useRef(new NewestFrame<string>());
   const crossingRef = useRef(crossing);
@@ -182,6 +189,15 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean, options: On
     let smoothed: { preMs: number; inferMs: number; frameAgeMs: number } | null = null;
     let passes: number[] = [];
     let lastTimingUpdate = 0;
+    const hold = new SceneHold();
+    let shownScene: SceneDot[] = [];
+    const showScene = (dots: SceneDot[], nowMs: number) => {
+      const next = hold.update(dots, nowMs);
+      if (!sameScene(next, shownScene)) {
+        shownScene = next;
+        setScene(next);
+      }
+    };
 
     const publish = (input: LoopInput, frameAtMs: number): Cue => {
       const nowMs = Date.now();
@@ -201,6 +217,7 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean, options: On
       const nowMs = Date.now();
       const newest = gate.newestAtMs();
       if (newest === null || nowMs - newest > FRAME_STALE_MS) {
+        showScene([], nowMs);
         // Camera gone: quiet (clears the held sentence), once a second is plenty.
         if (nowMs - lastMissingMs > 1000) {
           lastMissingMs = nowMs;
@@ -219,6 +236,7 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean, options: On
           failures = 0;
           if (result.kind === 'skip') return;
           if (result.kind === 'unsteady') {
+            showScene([], Date.now());
             const cue = publish({ kind: 'unsteady' }, frame.atMs);
             if (wantPreview) {
               setPreview((prev) => ({
@@ -256,6 +274,7 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean, options: On
             },
             frame.atMs,
           );
+          showScene(sceneDots(loop.tracks, result.width), Date.now());
           if (wantPreview) {
             setPreview({
               frameUri: frame.value,
@@ -300,7 +319,9 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean, options: On
       cancelled = true;
       clearInterval(interval);
       gate.clear();
+      hold.clear();
       setPreview(null);
+      setScene([]);
     };
   }, [ready, wantPreview]);
 
@@ -326,6 +347,7 @@ export function useOnDeviceCues(enabled: boolean, crossing: boolean, options: On
     last: enabled ? last : null,
     spoken: enabled ? spoken : [],
     onFrame,
+    scene: ready ? scene : NO_SCENE,
     preview: ready ? preview : null,
     timing: ready ? timing : null,
     provider: model.kind === 'ready' ? model.provider : null,

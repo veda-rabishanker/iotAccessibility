@@ -13,22 +13,8 @@ const KIND_NAME: Record<ObstacleKind, string> = {
   other: 'Obstacle',
 };
 
-const KIND_ICON: Record<ObstacleKind, string> = {
-  overhead: '↓',
-  pole: '│',
-  barrier: '▬',
-  construction: '△',
-  'blocked-sidewalk': '■',
-  surface: '↯',
-  other: '!',
-};
-
 export function kindName(kind: ObstacleKind): string {
   return KIND_NAME[kind];
-}
-
-export function kindIcon(kind: ObstacleKind): string {
-  return KIND_ICON[kind];
 }
 
 /** "Overhead: low branch" */

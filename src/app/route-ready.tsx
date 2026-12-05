@@ -1,10 +1,10 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import * as Speech from 'expo-speech';
-import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { ActionButton, BackButton, Mascot } from '@/components/strider-ui';
+import { ActionButton, BackButton } from '@/components/strider-ui';
 import { colors, primaryGradient, radii, spacing, type } from '@/constants/strider-theme';
 import { distanceShort, distanceSpoken, obstacleSpoken, shortPlace, statusPhrase } from '@/lib/obstacle-map/format';
 import type { RouteObstacle } from '@/lib/obstacle-map/types';
@@ -73,13 +73,16 @@ function firstParam(value: string | string[] | undefined, fallback: string) {
 }
 
 export default function RouteReadyScreen() {
-  const params = useLocalSearchParams<{ mode?: string | string[]; destination?: string | string[] }>();
+  const params = useLocalSearchParams<{ mode?: string | string[]; destination?: string | string[]; lat?: string | string[]; lng?: string | string[] }>();
   const mode = firstParam(params.mode, 'general');
   const destination = firstParam(params.destination, 'Home to Class');
-  const { fontScale } = useWindowDimensions();
 
   // Walking routes scored by the community map's obstacles, best first (src/lib/routing).
-  const state = useRoutePlan(destination);
+  // A place picked from the search results comes with its position.
+  const lat = Number(firstParam(params.lat, ''));
+  const lng = Number(firstParam(params.lng, ''));
+  const picked = params.lat && Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+  const state = useRoutePlan(destination, picked);
   const routes = state.kind === 'ready' ? state.plan.routes : [];
   const [chosenId, setChosenId] = useState<string | null>(null);
   const route = routes.find((r) => r.id === chosenId) ?? routes[0] ?? null;
@@ -126,7 +129,6 @@ export default function RouteReadyScreen() {
                 {heading}
               </Text>
             </View>
-            {fontScale < 1.5 ? <Mascot height={96} /> : null}
           </View>
 
           {routes.length > 1 ? (

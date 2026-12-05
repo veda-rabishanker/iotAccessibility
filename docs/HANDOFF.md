@@ -1,5 +1,20 @@
 # Strider handoff (as of 2026-12-01, `main` at the commit that added this file)
 
+**REBUILD NEEDED (2026-12-04, evening): Priya, do this before the demo.** This push adds two native modules (`expo-speech-recognition` for "Speak a destination", `react-native-svg` for the icons), so reloading the old build is not enough: the app has to be rebuilt. On the Mac, in the repo:
+1. `git pull` (your ONNX Runtime patch and bundle id `com.priya.strider` are kept).
+2. `npm install`. It runs `patch-package` at the end; the output must include `onnxruntime-react-native@1.24.3 ✔`.
+3. The model files must still be in `computer-vision/detector/weights/`: `yoloe26n_walk.onnx` and `yoloe26n_walk.json` (the ones Arnav sent; gitignored).
+4. `.env.local` in the repo root: the two Supabase values, plus `EXPO_PUBLIC_STRIDER_LIVE_DETECTOR=phone` (detection runs on the phone for the demo, no laptop).
+5. `npx expo prebuild --platform ios --clean`, then check that `ios/Strider/yoloe26n_walk.onnx` exists.
+6. Plug in the iPhone, then `npx expo run:ios --device`. Then `npx expo start` and open the app.
+7. Check on the phone:
+   - Sign in with the passcode: the fourth digit signs in by itself.
+   - Choose destination → Voice: the app asks for the microphone and speech recognition the first time (allow both), then listens, then the spoken place is searched. If it says "Speech needs the latest app build", step 5 or 6 did not run on this pull.
+   - The search box text is spaced normally; Keyboard / Voice / Braille fit on one line; typing a place lists matching places by distance.
+   - During a session: a red dot for each person and an amber dot for each obstacle in view, moving left/right with them; the veer arrow stays while drifting.
+
+What changed in this push: sign-in and home redone from Shaurya's design (no battery, no depth), "Where to?" search with real place results (Photon), voice and braille destination entry, the feedback screen removed, design icons (SVG) instead of image icons, Route Alerts icons per obstacle kind, live tracking dots and a veer arrow that stays while drifting.
+
 **Demo deploy (2026-12-04), building on a Mac:** detection runs on the laptop; the phone only polls it. The phone finds the laptop from the Metro server's address, so if you serve or build the app from a different Mac, put the laptop's hotspot address in your own `.env.local`: `EXPO_PUBLIC_STRIDER_BRIDGE_URL=http://<laptop ip>:8080` (it was `172.20.10.3` on the arnav-phone hotspot), plus the two Supabase values from Arnav (never commit `.env.local`). Laptop: `cd computer-vision && python viewer/server.py --lan --esp32 http://<camera ip>`. The viewer turns the camera picture 180 degrees on connect, for Rohan's case (cable in from the top); `STRIDER_FLIP=0` for a camera used without the case. Firmware with the flip saved on the camera (default on) compiles but is not flashed; the viewer's flip makes flashing optional for the demo.
 
 **Demo features (2026-12-04):** during a session, a camera warning about something that stays put (chair, table, bench, bin, barrier, pole, hydrant, branch; never people or vehicles) is filed on the community map at the phone's GPS position, once per obstacle (`src/lib/session-reports.ts`, `src/hooks/use-session-reports.ts`), and "Added to Route Alerts: Chair on the sidewalk" shows under the mascot. It needs location on and a fix better than 30 m (outdoors), and the Supabase values in `.env.local` (without them it goes on a fake map on this phone only). A banner above the mascot shows the crossing state (Crossing ahead / At the curb / Crossing). Long-pressing the mascot plays the scripted demo: a crosswalk (ahead, curb, crossing, veer left, veer right, complete) and then a chair, which is filed on the map like a real warning.

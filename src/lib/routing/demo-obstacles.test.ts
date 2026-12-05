@@ -41,8 +41,12 @@ test('demo obstacles sit on the first route, away from the alternative', () => {
   }
 });
 
-test('routes that overlap everywhere get no demo obstacles', () => {
-  assert.deepEqual(placeDemoObstacles([raw(HOME_TO_CLASS.points), raw(HOME_TO_CLASS.points)], T0), []);
+test('routes that overlap everywhere get one demo obstacle, mid-route, for a detour to avoid', () => {
+  const placed = placeDemoObstacles([raw(HOME_TO_CLASS.points), raw(HOME_TO_CLASS.points)], T0);
+  assert.equal(placed.length, 1);
+  const { alongM } = locateOnRoute(HOME_TO_CLASS.points, placed[0].location);
+  const length = routeLengthM(HOME_TO_CLASS.points);
+  assert.ok(alongM > length * 0.3 && alongM < length * 0.7, `at ${alongM} of ${length} m`);
 });
 
 test('the plan recommends the obstacle-free alternative', async () => {

@@ -3,7 +3,7 @@ import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View } from 'rea
 
 import { Mascot } from '@/components/strider-ui';
 import { colors } from '@/constants/strider-theme';
-import { ringPoint, type ObstacleIndicator, type VeerIndicator } from '@/lib/session-indicators';
+import { ringPointAt, type DotKind, type ObstacleIndicator, type VeerIndicator } from '@/lib/session-indicators';
 
 /** Stage geometry (design `.stage`): one fixed size so the mascot never moves between states. */
 const STAGE = 330;
@@ -13,20 +13,29 @@ const WAVES = 3;
 
 export type StageState = 'active' | 'paused' | 'off';
 
+/** One thing to mark on the ring: `x` is where it is across the picture (0 left, 1 right). */
+export type StageDot = { key: string; x: number; kind: DotKind; urgent: boolean };
+
+/** People red, obstacles amber. */
+export function dotColor(kind: DotKind): string {
+  return kind === 'person' ? colors.stop : colors.pause;
+}
+
 /**
- * The session screen's centre: Shaurya's mascot in its glowing ring, plus the two live
- * indicators: a dot with waves on the ring where the last obstacle warning came from, and an
- * arrow beside the mascot for the way the walker is drifting. Decorative for screen readers:
+ * The session screen's centre: Shaurya's mascot in its glowing ring, plus the live
+ * indicators: a dot with waves on the ring for each thing the camera is tracking (red for
+ * people, amber for obstacles), placed and moving with where it is across the picture, and
+ * an arrow beside the mascot while the walker is drifting. Decorative for screen readers:
  * the captions below say the same thing in words.
  */
 export function SessionStage({
   state,
-  obstacle,
+  dots,
   veer,
   compact = false,
 }: {
   state: StageState;
-  obstacle: ObstacleIndicator | null;
+  dots: StageDot[];
   veer: VeerIndicator | null;
   compact?: boolean;
 }) {
@@ -40,7 +49,9 @@ export function SessionStage({
       <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.compact}>
         {veer ? <VeerArrow side={veer.side} reduceMotion={reduceMotion} size={56} /> : null}
         <Mascot dimmed={state !== 'active'} height={120} />
-        {obstacle ? <View style={[styles.compactDot, obstacle.urgent && styles.urgentFill]} /> : null}
+        {dots.map((d) => (
+          <View key={d.key} style={[styles.compactDot, { backgroundColor: dotColor(d.kind) }]} />
+        ))}
       </View>
     );
   }
@@ -57,7 +68,9 @@ export function SessionStage({
         ]}
       />
       <Mascot dimmed={state !== 'active'} height={RING - 70} />
-      {obstacle ? <ObstacleWave key={`${obstacle.side}-${obstacle.urgent}`} indicator={obstacle} reduceMotion={reduceMotion} /> : null}
+      {dots.map((d) => (
+        <ObstacleWave key={d.key} dot={d} reduceMotion={reduceMotion} />
+      ))}
       {veer ? (
         <View style={[styles.arrowSlot, veer.side === 'left' ? styles.arrowLeft : styles.arrowRight]}>
           <VeerArrow side={veer.side} reduceMotion={reduceMotion} size={72} />
@@ -67,14 +80,27 @@ export function SessionStage({
   );
 }
 
-/** A dot on the ring with waves spreading from it: where the warning came from. */
-function ObstacleWave({ indicator, reduceMotion }: { indicator: ObstacleIndicator; reduceMotion: boolean }) {
-  const t = useLoop(!reduceMotion, indicator.urgent ? 900 : 1400);
-  const { x, y } = ringPoint(indicator.side, RING / 2);
-  const color = indicator.urgent ? colors.stop : colors.pause;
-  const at = { left: STAGE / 2 + x - DOT / 2, top: STAGE / 2 + y - DOT / 2 };
+/** A dot on the ring with waves spreading from it, sliding as the thing moves across. */
+function ObstacleWave({ dot, reduceMotion }: { dot: StageDot; reduceMotion: boolean }) {
+  const t = useLoop(!reduceMotion, dot.urgent ? 900 : 1400);
+  const color = dotColor(dot.kind);
+  const [pos] = useState(() => {
+    const p = ringPointAt(dot.x, RING / 2);
+    return new Animated.ValueXY({ x: p.x, y: p.y });
+  });
+  useEffect(() => {
+    const p = ringPointAt(dot.x, RING / 2);
+    if (reduceMotion) {
+      pos.setValue(p);
+      return undefined;
+    }
+    const move = Animated.timing(pos, { toValue: p, duration: 180, easing: Easing.out(Easing.quad), useNativeDriver: true });
+    move.start();
+    return () => move.stop();
+  }, [dot.x, pos, reduceMotion]);
+  const at = { left: STAGE / 2 - DOT / 2, top: STAGE / 2 - DOT / 2 };
   return (
-    <>
+    <Animated.View pointerEvents="none" style={[styles.dotLayer, { transform: pos.getTranslateTransform() }]}>
       {Array.from({ length: WAVES }, (_, i) => {
         // Each wave starts a third of a cycle after the last.
         const phase = Animated.modulo(Animated.add(t, i / WAVES), 1);
@@ -96,7 +122,7 @@ function ObstacleWave({ indicator, reduceMotion }: { indicator: ObstacleIndicato
         );
       })}
       <View style={[styles.dot, at, { backgroundColor: color }]} />
-    </>
+    </Animated.View>
   );
 }
 
@@ -135,8 +161,8 @@ export function IndicatorCaption({ obstacle, veer }: { obstacle: ObstacleIndicat
         </View>
       ) : null}
       {obstacle ? (
-        <View style={[styles.chip, obstacle.urgent ? styles.urgentChip : styles.nearChip]}>
-          <View style={[styles.chipDot, { backgroundColor: obstacle.urgent ? colors.stop : colors.pause }]} />
+        <View style={[styles.chip, obstacle.kind === 'person' ? styles.urgentChip : styles.nearChip]}>
+          <View style={[styles.chipDot, { backgroundColor: dotColor(obstacle.kind) }]} />
           <Text allowFontScaling style={styles.chipText}>{obstacle.label}</Text>
         </View>
       ) : null}
@@ -175,7 +201,6 @@ const styles = StyleSheet.create({
   stage: { width: STAGE, height: STAGE, alignSelf: 'center', alignItems: 'center', justifyContent: 'center' },
   compact: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 16, minHeight: 130 },
   compactDot: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.pause },
-  urgentFill: { backgroundColor: colors.stop },
   halo: {
     position: 'absolute',
     width: STAGE,
@@ -195,6 +220,7 @@ const styles = StyleSheet.create({
   },
   ringPaused: { borderStyle: 'dashed', borderColor: 'rgba(180,216,210,0.5)' },
   ringOff: { borderStyle: 'dashed', borderColor: 'rgba(255,122,107,0.65)' },
+  dotLayer: { position: 'absolute', left: 0, top: 0, width: STAGE, height: STAGE },
   wave: { position: 'absolute', width: DOT, height: DOT, borderRadius: DOT / 2, borderWidth: 3 },
   dot: { position: 'absolute', width: DOT, height: DOT, borderRadius: DOT / 2, borderWidth: 3, borderColor: colors.base },
   arrowSlot: { position: 'absolute', top: STAGE / 2 - 36 },

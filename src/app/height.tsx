@@ -127,6 +127,7 @@ const styles = StyleSheet.create({
   note: { fontSize: type.caption, lineHeight: 22 },
   label: { color: colors.text, fontSize: type.body, fontWeight: '700', marginTop: spacing.sm },
   input: {
+    letterSpacing: 0,
     minHeight: 56,
     borderRadius: radii.md,
     borderWidth: 2,

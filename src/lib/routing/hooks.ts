@@ -25,11 +25,18 @@ export type PlanState =
  * can be tried from anywhere; anything else is looked up with the phone's geocoder and
  * walked to from the current location, picking the match nearest to the walker.
  */
-async function endpoints(destination: string): Promise<{ from: LatLng; to: LatLng } | PlanState> {
+async function endpoints(destination: string, picked: LatLng | null): Promise<{ from: LatLng; to: LatLng } | PlanState> {
   const saved = SAVED_ROUTES.find((r) => r.name.toLowerCase() === destination.toLowerCase());
-  if (saved) return { from: saved.points[0], to: saved.points[saved.points.length - 1] };
+  if (saved && !picked) return { from: saved.points[0], to: saved.points[saved.points.length - 1] };
   const here = await getCurrentLocation();
   if (!here) return { kind: 'no-location' };
+  if (picked) {
+    // A place chosen from the search results: its own position, no second lookup.
+    if (distanceM(here.location, picked) > 20_000) {
+      return { kind: 'not-found', message: `"${destination}" is more than 20 km away. Try a nearer place.` };
+    }
+    return { from: here.location, to: picked };
+  }
   let matches: Location.LocationGeocodedLocation[] = [];
   try {
     matches = await Location.geocodeAsync(destination);
@@ -47,8 +54,11 @@ async function endpoints(destination: string): Promise<{ from: LatLng; to: LatLn
   return { from, to };
 }
 
-/** Plans walking routes to `destination`; re-plans when it changes. */
-export function useRoutePlan(destination: string): PlanState {
+/** Plans walking routes to `destination` (at `picked`, when chosen from search results);
+ * re-plans when it changes. */
+export function useRoutePlan(destination: string, picked: LatLng | null = null): PlanState {
+  const pickedLat = picked?.lat ?? null;
+  const pickedLng = picked?.lng ?? null;
   const [state, setState] = useState<{ for: string; state: PlanState }>({
     for: destination,
     state: { kind: 'loading', step: 'Finding the destination' },
@@ -60,7 +70,7 @@ export function useRoutePlan(destination: string): PlanState {
     };
     (async () => {
       set({ kind: 'loading', step: 'Finding the destination' });
-      const ends = await endpoints(destination);
+      const ends = await endpoints(destination, pickedLat !== null && pickedLng !== null ? { lat: pickedLat, lng: pickedLng } : null);
       if (!('from' in ends)) return set(ends);
       set({ kind: 'loading', step: 'Finding walking routes' });
       try {
@@ -82,6 +92,6 @@ export function useRoutePlan(destination: string): PlanState {
     return () => {
       cancelled = true;
     };
-  }, [destination]);
+  }, [destination, pickedLat, pickedLng]);
   return state.for === destination ? state.state : { kind: 'loading', step: 'Finding the destination' };
 }

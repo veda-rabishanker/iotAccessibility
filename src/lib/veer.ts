@@ -318,6 +318,15 @@ export class DriftMonitor {
     return this.recent.reduce((a, r) => a + r.h, 0) / this.recent.length - this.reference;
   }
 
+  /**
+   * The side the walker is still off to after a "Veering" cue, until they are back within
+   * `releaseM` of the line (for the screen's veer arrow); null otherwise.
+   */
+  veeringSide(): VeerSide | null {
+    if (!this.cuedThisVeer || Math.abs(this.lateralM) < this.o.releaseM) return null;
+    return this.lateralM > 0 ? 'right' : 'left';
+  }
+
   update(t: number, heading: number): VeerCue | null {
     if (this.reference === null || this.lastT === null) return null;
     const dt = Math.max(0, Math.min(0.25, t - this.lastT));

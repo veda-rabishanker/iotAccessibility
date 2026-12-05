@@ -55,7 +55,14 @@
         }
       ],
       "onnxruntime-react-native",
-      "./plugins/with-detector-model"
+      "./plugins/with-detector-model",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Strider listens when you speak a destination.",
+          "speechRecognitionPermission": "Strider turns the destination you speak into text."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

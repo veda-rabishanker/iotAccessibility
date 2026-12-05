@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { ActionButton, BackButton, Card, Heading, Mascot, Screen } from '@/components/strider-ui';
+import { ActionButton, BackButton, Card, Heading, Screen } from '@/components/strider-ui';
 import { colors, radii, spacing, type } from '@/constants/strider-theme';
 import { useCameraStatus } from '@/hooks/use-strider-devices';
 import { getLiveDetectorSource, setLiveDetectorSource } from '@/lib/live-detector-setting';
@@ -41,9 +41,6 @@ export default function CameraScreen() {
       <Heading>Collar camera</Heading>
 
       <Card style={styles.statusCard}>
-        <View style={styles.cameraHero}>
-          <Mascot height={110} dimmed={camera !== 'connected'} />
-        </View>
         <View accessible accessibilityLabel={`Status: ${CAMERA_STATUS[camera]}.`} style={styles.statusRow}>
           <Text allowFontScaling style={styles.rowLabel}>Status</Text>
           <Text allowFontScaling style={[styles.statusValue, camera === 'missing' && styles.statusBad]}>{CAMERA_STATUS[camera]}</Text>
@@ -129,12 +126,6 @@ export default function CameraScreen() {
 }
 
 const styles = StyleSheet.create({
-  cameraHero: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingTop: spacing.sm,
-    backgroundImage: 'radial-gradient(circle closest-side, rgba(60,235,215,0.30), transparent 74%)',
-  },
   statusCard: {
     gap: spacing.sm,
   },

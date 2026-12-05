@@ -1,24 +1,30 @@
 /**
- * What the session screen's two indicators show, around the mascot:
- * - the obstacle wave: a dot with waves on the ring where the last camera warning came from
- *   (front, left or right), amber when near, coral when urgent;
- * - the veer arrow: which way the walker is drifting.
+ * What the session screen's indicators show, around the mascot:
+ * - dots on the ring for what the phone's camera is tracking right now: red for people,
+ *   amber for obstacles, placed by where each is across the picture and moving with it,
+ *   for as long as it stays in view (`sceneDots`, `SceneHold`). Without a live scene (the
+ *   laptop's camera, the demo script), the last spoken warning, for `SHOW_MS`;
+ * - the veer arrow: which way the walker is drifting, from the cue until back near the line.
  *
- * Both show the most recent cue for `SHOW_MS` after it was given (they mirror what was just
- * spoken or buzzed; they never show something that wasn't). They are for sighted helpers
- * and demos: the walker gets the same cue by voice and vibration.
+ * Spoken and buzzed warnings are unchanged by this; these are for sighted helpers and
+ * demos: the walker gets the same cues by voice and vibration.
  *
  * Pure logic (no React Native imports) so it runs under `node --test`.
  */
 
+import { CONFIRM_HITS } from './detector/tracker';
 import { isUrgent, type LiveCue } from './live-cues';
 
 export const SHOW_MS = 3500;
 
 export type IndicatorSide = 'left' | 'center' | 'right';
 
+/** People are drawn red, everything else amber. */
+export type DotKind = 'person' | 'obstacle';
+
 export type ObstacleIndicator = {
   side: IndicatorSide;
+  kind: DotKind;
   urgent: boolean;
   /** Short caption under the stage, e.g. "Chair close, left". */
   label: string;
@@ -30,7 +36,7 @@ export type VeerIndicator = { side: 'left' | 'right'; label: string };
 export function obstacleIndicator(cue: LiveCue | null, shownAtMs: number | null, nowMs: number): ObstacleIndicator | null {
   if (!cue || shownAtMs === null || nowMs - shownAtMs >= SHOW_MS) return null;
   const side: IndicatorSide = cue.side === 'left' || cue.side === 'right' ? cue.side : 'center';
-  return { side, urgent: isUrgent(cue), label: cue.speech.replace(/\.\s*$/, '').replace(/\.\s+/g, '. ') };
+  return { side, kind: kindOf(cue.className), urgent: isUrgent(cue), label: cue.speech.replace(/\.\s*$/, '').replace(/\.\s+/g, '. ') };
 }
 
 /** A drift cue ("Veering left.") as an arrow, or null once it is older than `SHOW_MS`. */
@@ -50,4 +56,92 @@ export function ringAngleDeg(side: IndicatorSide): number {
 export function ringPoint(side: IndicatorSide, radius: number): { x: number; y: number } {
   const a = (ringAngleDeg(side) * Math.PI) / 180;
   return { x: radius * Math.cos(a), y: radius * Math.sin(a) };
+}
+
+export function kindOf(className: string | null | undefined): DotKind {
+  return className === 'person' ? 'person' : 'obstacle';
+}
+
+// --- Live scene: what the phone's detector is tracking right now -------------------------
+
+/** A tracked thing in view: where across the picture it is (0 = left edge, 1 = right). */
+export type SceneDot = { id: number; kind: DotKind; x: number; urgent: boolean; label: string };
+
+/** At most this many dots, the biggest (nearest) first. */
+export const SCENE_MAX = 4;
+/** A dot stays this long after its track was last seen, so a missed frame doesn't blink it. */
+export const SCENE_HOLD_MS = 600;
+/** Positions snap to this step so the screen redraws only when something really moves. */
+const X_STEP = 1 / 25;
+
+type TrackLike = {
+  trackId: number;
+  hits: number;
+  approaching: boolean;
+  box: { className: string; x0: number; x1: number; y0: number; y1: number };
+};
+
+/** Confirmed tracks in this frame as dots, biggest (nearest) first. */
+export function sceneDots(tracks: readonly TrackLike[], width: number): SceneDot[] {
+  return tracks
+    .filter((t) => t.hits >= CONFIRM_HITS)
+    .sort((a, b) => b.box.y1 - b.box.y0 - (a.box.y1 - a.box.y0))
+    .slice(0, SCENE_MAX)
+    .map((t) => {
+      const x = Math.min(1, Math.max(0, (t.box.x0 + t.box.x1) / 2 / width));
+      return {
+        id: t.trackId,
+        kind: kindOf(t.box.className),
+        x: Math.round(x / X_STEP) * X_STEP,
+        urgent: t.approaching,
+        label: t.box.className.charAt(0).toUpperCase() + t.box.className.slice(1),
+      };
+    });
+}
+
+/** Keeps each dot up for `SCENE_HOLD_MS` after it was last seen (at its last position). */
+export class SceneHold {
+  private seen = new Map<number, { dot: SceneDot; atMs: number }>();
+
+  update(dots: readonly SceneDot[], nowMs: number): SceneDot[] {
+    for (const dot of dots) this.seen.set(dot.id, { dot, atMs: nowMs });
+    for (const [id, { atMs }] of this.seen) if (nowMs - atMs > SCENE_HOLD_MS) this.seen.delete(id);
+    return [...this.seen.values()].map((v) => v.dot).sort((a, b) => a.id - b.id);
+  }
+
+  clear(): void {
+    this.seen.clear();
+  }
+}
+
+export function sameScene(a: readonly SceneDot[], b: readonly SceneDot[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((d, i) => d.id === b[i].id && d.x === b[i].x && d.kind === b[i].kind && d.urgent === b[i].urgent)
+  );
+}
+
+/** Left / ahead / right thirds of the picture. */
+export function sideOf(x: number): IndicatorSide {
+  return x < 1 / 3 ? 'left' : x > 2 / 3 ? 'right' : 'center';
+}
+
+/** "Person left", "Chair ahead". */
+export function dotLabel(dot: Pick<SceneDot, 'label' | 'x'>): string {
+  const side = sideOf(dot.x);
+  return `${dot.label} ${side === 'center' ? 'ahead' : side}`;
+}
+
+/**
+ * Position on the ring for a picture position: the left edge of the picture is up-left
+ * (-150 degrees), the middle is the top, the right edge up-right (-30 degrees).
+ */
+export function ringPointAt(x: number, radius: number): { x: number; y: number } {
+  const a = ((-150 + 120 * Math.min(1, Math.max(0, x))) * Math.PI) / 180;
+  return { x: radius * Math.cos(a), y: radius * Math.sin(a) };
+}
+
+/** Where a spoken cue's side sits across the picture (for drawing it like a scene dot). */
+export function sideX(side: IndicatorSide): number {
+  return side === 'left' ? 0 : side === 'right' ? 1 : 0.5;
 }

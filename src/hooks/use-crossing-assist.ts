@@ -22,6 +22,8 @@ export type CrossingAssistStatus = {
   lastCue: VeerCue | null;
   /** Phone clock (ms) when `lastCue` was given. */
   lastCueAtMs: number | null;
+  /** Still off to this side after a veer cue (until back near the line), for the screen. */
+  veering: 'left' | 'right' | null;
   /** True when following a route's crossings (GPS working); false when any stop arms it. */
   routeAware: boolean;
   /** Metres to the nearest crossing on the route, when route-aware. */
@@ -51,6 +53,7 @@ export function useCrossingAssist(
     state: 'off',
     lastCue: null,
     lastCueAtMs: null,
+    veering: null,
     routeAware: false,
     nearestCrossingM: null,
     error: null,
@@ -58,11 +61,13 @@ export function useCrossingAssist(
   const tracker = useRef(new HeadingTracker());
   const assist = useRef(new CrossingAssist());
   const startT = useRef<number | null>(null);
+  const veeringRef = useRef<'left' | 'right' | null>(null);
   const crossingKey = crossings ? crossings.map((c) => Math.round(c.alongM)).join(',') : '';
 
   useEffect(() => {
     if (!enabled) {
-      setStatus((s) => ({ ...s, state: 'off' }));
+      veeringRef.current = null;
+      setStatus((s) => ({ ...s, state: 'off', veering: null }));
       return undefined;
     }
     let cancelled = false;
@@ -120,6 +125,11 @@ export function useCrossingAssist(
             }
           }
           if (assist.current.state !== before) setStatus((s) => ({ ...s, state: assist.current.state }));
+          const veering = assist.current.state === 'crossing' ? assist.current.monitor.veeringSide() : null;
+          if (veering !== veeringRef.current) {
+            veeringRef.current = veering;
+            setStatus((s) => ({ ...s, veering }));
+          }
         }),
       );
       setStatus((s) => ({ ...s, state: assist.current.state, lastCue: null, lastCueAtMs: null, error: null }));

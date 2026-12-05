@@ -516,3 +516,22 @@ test('crossing: with real steps it starts and cues as before', () => {
   assert.ok(ev.some((e) => e.type === 'start'));
   assert.ok(ev.some((e) => e.type === 'cue'));
 });
+
+test('drift: the veer arrow side stays after the cue until the walker is back near the line', () => {
+  // 8 degrees right for 9 s (cued), then 10 degrees left back to the line.
+  const m = new DriftMonitor();
+  m.start(0, 0);
+  let cuedAt: number | null = null;
+  const sides: { t: number; side: string | null; lat: number }[] = [];
+  for (let i = 1; i <= 20 * 50; i++) {
+    const t = i / 50;
+    const cue = m.update(t, t < 3 ? 0 : t < 12 ? 8 : -10);
+    if (cue && cuedAt === null) cuedAt = t;
+    sides.push({ t, side: m.veeringSide(), lat: m.lateralM });
+  }
+  assert.ok(cuedAt !== null);
+  assert.ok(sides.filter((s) => s.t < cuedAt!).every((s) => s.side === null), 'nothing before the cue');
+  assert.ok(sides.filter((s) => s.t >= cuedAt! && s.t < 12).every((s) => s.side === 'right'), 'right while still off');
+  const back = sides.find((s) => s.t > 12 && Math.abs(s.lat) < 0.4);
+  assert.ok(back && back.side === null, 'cleared once back within 0.4 m');
+});

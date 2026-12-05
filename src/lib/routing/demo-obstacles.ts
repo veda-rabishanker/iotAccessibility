@@ -28,20 +28,36 @@ export function demoObstaclesEnabled(): boolean {
 
 /**
  * Demo obstacles along `routes[0]` (the router's choice), on the stretch at least `APART_M`
- * from every other route. With one route only, spread along the whole of it (the planner
- * then asks the router for a way around them). Empty when the routes overlap everywhere.
+ * from every other route. With one route only, spread along the whole of it; when the others
+ * overlap it everywhere, one in the middle of it. Either way the planner then asks the router
+ * for a way around them.
+ * Empty only for a route too short to leave `END_MARGIN_M` at both ends.
  */
 export function placeDemoObstacles(routes: readonly RawRoute[], nowMs: number): MappedObstacle[] {
   if (routes.length === 0) return [];
   const [first, ...others] = routes;
   const length = routeLengthM(first.points);
-  const spots: number[] = [];
-  for (let along = END_MARGIN_M; along <= length - END_MARGIN_M; along += STEP_M) {
-    const p = pointAlongRoute(first.points, along);
-    if (others.every((o) => locateOnRoute(o.points, p).distanceM >= APART_M)) spots.push(along);
+  const spotsApartFrom = (rivals: readonly RawRoute[]) => {
+    const out: number[] = [];
+    for (let along = END_MARGIN_M; along <= length - END_MARGIN_M; along += STEP_M) {
+      const p = pointAlongRoute(first.points, along);
+      if (rivals.every((o) => locateOnRoute(o.points, p).distanceM >= APART_M)) out.push(along);
+    }
+    return out;
+  };
+  // When the other routes share all of the first one (common on a short walk), spread the
+  // obstacles along the whole of it, as with one route: the planner then asks the router
+  // for a way around them.
+  let spots = spotsApartFrom(others);
+  let demo = DEMO;
+  if (spots.length === 0) {
+    // One obstacle mid-route: a detour around a single point is likely to stay clear of it,
+    // where three spread to the ends would catch any route that shares the ends.
+    spots = spotsApartFrom([]);
+    demo = [{ ...DEMO[0], at: 0.5 }];
   }
   if (spots.length === 0) return [];
-  return DEMO.map((d, i) => {
+  return demo.map((d, i) => {
     const location = pointAlongRoute(first.points, spots[Math.min(spots.length - 1, Math.floor(d.at * spots.length))]);
     const seen = new Date(nowMs - d.agoMin * 60_000).toISOString();
     return {

@@ -194,6 +194,7 @@ const styles = StyleSheet.create({
   field: { gap: spacing.xs },
   fieldLabel: { color: colors.text, fontSize: type.body, fontWeight: '700' },
   input: {
+    letterSpacing: 0,
     minHeight: 56,
     paddingHorizontal: spacing.md,
     color: colors.text,
