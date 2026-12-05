@@ -1,10 +1,13 @@
+import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import * as Speech from 'expo-speech';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import Animated, { FadeInUp, FadeOutUp } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { CameraFrameSource } from '@/components/camera-frame-source';
+import { Icon } from '@/components/icon';
 import { IndicatorCaption, SessionStage, type StageDot, type StageState } from '@/components/session-stage';
 import { ActionButton } from '@/components/strider-ui';
 import { colors, screenGlow, spacing, type } from '@/constants/strider-theme';
@@ -35,12 +38,6 @@ type Phase = 'active' | 'paused' | 'completed';
 
 /** Modes that watch for drifting off course while crossing (general means everything). */
 const CROSSING_MODES = new Set(['crosswalk', 'general']);
-const CROSSING_TEXT = {
-  off: '',
-  walking: 'Crossing help: on, waiting for you to stop at a curb.',
-  standing: 'Crossing help: at the curb. Walk when ready.',
-  crossing: 'Crossing help: watching your direction.',
-} as const;
 const MODE_TITLES: Record<string, string> = {
   general: 'General guidance',
   crosswalk: 'Crosswalk assistance',
@@ -60,6 +57,8 @@ const BANNER_TEXT: Record<CrossingBanner, string> = {
 };
 /** "Crossing ahead" shows from this far before a crossing on the route (m), like the voice. */
 const BANNER_AHEAD_M = 25;
+/** "At the curb" only this close to one of the route's crossings. */
+const CURB_M = 15;
 
 /** Long-press the mascot (sighted presenter only; the stage is hidden from VoiceOver): plays a
  * scripted run with the same voice, buzzes, banner and indicators as the real thing. First a
@@ -117,17 +116,16 @@ export default function SessionScreen() {
   // With a chosen route, it arms only near that route's crossings (GPS).
   const [activeRoute] = useState(() => getActiveRoute(destination));
   const crossing = useCrossingAssist(walking && CROSSING_MODES.has(modeKey), activeRoute);
-  const nextCrossing =
-    crossing.routeAware && crossing.nearestCrossingM !== null && crossing.state !== 'crossing'
-      ? ` Nearest crossing ${crossing.nearestCrossingM} m.`
-      : '';
+  // Crossing indicators (banner, veer arrow) only at real crosswalks: on a route, with GPS
+  // placing the walker near one of its crossings.
+  const atCrosswalk = crossing.routeAware && crossing.nearestCrossingM !== null;
   // GPS for the map: the laptop places what the collar camera sees (upload bridge), and
   // obstacles already on the map along the route are announced before the walker reaches them.
   const walkFix = useWalkFix(walking);
-  const bridge = useSightingBridge(walking, walkFix.fix);
-  const warnings = useRouteWarnings(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
+  useSightingBridge(walking, walkFix.fix);
+  useRouteWarnings(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
   // Spoken directions: the phone is in a pocket, so the route is told, not shown.
-  const turns = useTurnGuide(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
+  useTurnGuide(walking, activeRoute, walkFix.fix, crossing.state === 'crossing');
   // Live camera warnings ("Chair ahead. Keep right."); no GPS needed. From the laptop by
   // default; from this phone's own detector when chosen in Camera settings (falls back to the
   // laptop when this build cannot run the models).
@@ -182,26 +180,33 @@ export default function SessionScreen() {
   // Veer arrow: from the "Veering" cue until the walker is back near the line.
   const veer = !walking
     ? null
-    : crossing.veering
+    : atCrosswalk && crossing.veering
       ? { side: crossing.veering, label: `Drifting ${crossing.veering}` }
       : veerIndicator(demo.drift, demo.driftAtMs, now);
 
   // Camera warnings about things that stay put (a chair...) go on the shared map.
   const report = useSessionReports(walking, newestCue.cue, newestCue.atMs, walkFix.fix);
   const reportShown = walking && report.text !== null && report.atMs !== null && now - report.atMs < REPORT_SHOW_MS;
+  // A haptic tap when something goes on the map (or fails to), with the toast.
+  useEffect(() => {
+    if (report.atMs === null) return;
+    void Haptics.notificationAsync(report.ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Warning);
+  }, [report.atMs, report.ok]);
   useEffect(() => {
     if (report.atMs === null) return undefined;
     const timer = setTimeout(() => setNowMs(Date.now()), Math.max(0, report.atMs + REPORT_SHOW_MS - Date.now()) + 50);
     return () => clearTimeout(timer);
   }, [report.atMs]);
 
-  // Crossing banner: the demo script's, else the real crossing help's.
-  const realBanner: CrossingBanner | null =
-    crossing.state === 'crossing'
+  // Crossing banner: the demo script's, else the real crossing help's, and only at one of
+  // the route's crosswalks (any stop on the pavement is not a curb).
+  const realBanner: CrossingBanner | null = !atCrosswalk
+    ? null
+    : crossing.state === 'crossing'
       ? 'crossing'
-      : crossing.state === 'standing'
+      : crossing.state === 'standing' && crossing.nearestCrossingM !== null && crossing.nearestCrossingM <= CURB_M
         ? 'curb'
-        : crossing.routeAware && crossing.nearestCrossingM !== null && crossing.nearestCrossingM <= BANNER_AHEAD_M
+        : crossing.nearestCrossingM !== null && crossing.nearestCrossingM <= BANNER_AHEAD_M
           ? 'ahead'
           : null;
   const banner = walking ? (demo.banner ?? realBanner) : null;
@@ -254,19 +259,6 @@ export default function SessionScreen() {
           ? 'Camera warnings are off until it reconnects. Directions and crossing help still work.'
           : `${cameraLine}${wrist.connected ? ' · Wristband connected' : ''}`;
 
-  const warningsText =
-    warnings.count === null
-      ? ''
-      : `Route obstacles: ${warnings.count} on the map along this route.${warnings.last ? ` Last: ${warnings.last.speech}` : ''}`;
-  const crossingText =
-    crossing.error ??
-    (crossing.state === 'crossing' && crossing.lastCue
-      ? `${CROSSING_TEXT.crossing} Last: veering ${crossing.lastCue.side}.`
-      : `${CROSSING_TEXT[crossing.state]}${crossing.state === 'off' ? '' : nextCrossing}`);
-  // For a sighted helper during testing; every cue itself is spoken and buzzed.
-  const details = [turns.text ?? '', crossingText, onPhone.text, live.text, wrist.text, walkFix.error ?? '', bridge.text, warningsText]
-    .filter(Boolean)
-    .join('\n');
 
   useEffect(() => {
     if (phase !== 'active') return undefined;
@@ -342,20 +334,30 @@ export default function SessionScreen() {
           <SessionStage compact={largeText} dots={stageDots} state={stageState} veer={veer} />
         </Pressable>
         <IndicatorCaption obstacle={caption} veer={veer} />
-        {reportShown ? (
-          <View accessible style={[styles.reportChip, !report.ok && styles.reportChipBad]}>
-            <Text allowFontScaling style={styles.reportText}>
+      </ScrollView>
+
+      {reportShown ? (
+        <Animated.View
+          key={report.atMs}
+          entering={FadeInUp.duration(300)}
+          exiting={FadeOutUp.duration(250)}
+          accessible
+          accessibilityLabel={report.text ?? ''}
+          pointerEvents="none"
+          style={[styles.toast, !report.ok && styles.toastBad]}>
+          <View style={[styles.toastIcon, !report.ok && styles.toastIconBad]}>
+            <Icon name={report.ok ? 'pin' : 'alert'} size={22} color={colors.ink} />
+          </View>
+          <View style={styles.toastCopy}>
+            <Text allowFontScaling style={styles.toastTitle}>
+              {report.ok ? 'Added to the community map' : 'Not added to the map'}
+            </Text>
+            <Text allowFontScaling numberOfLines={2} style={styles.toastText}>
               {report.text}
             </Text>
           </View>
-        ) : null}
-
-        {details && phase !== 'completed' ? (
-          <Text allowFontScaling style={styles.details}>
-            {details}
-          </Text>
-        ) : null}
-      </ScrollView>
+        </Animated.View>
+      ) : null}
 
       <View style={styles.dock}>
         {phase === 'completed' ? (
@@ -443,18 +445,31 @@ const styles = StyleSheet.create({
   bannerDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: colors.pause },
   bannerDotDone: { backgroundColor: colors.primary },
   bannerText: { color: colors.text, fontSize: type.body, fontWeight: '800', flexShrink: 1 },
-  reportChip: {
-    alignSelf: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 16,
-    backgroundColor: colors.card,
+  toast: {
+    position: 'absolute',
+    top: 56,
+    left: spacing.md,
+    right: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 20,
     borderWidth: 2,
     borderColor: colors.primary,
+    backgroundColor: colors.card,
+    shadowColor: '#000',
+    shadowOpacity: 0.45,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 10,
   },
-  reportChipBad: { borderColor: colors.stop },
-  reportText: { color: colors.text, fontSize: type.caption, fontWeight: '700', textAlign: 'center' },
-  details: { color: colors.textSecondary, fontSize: 15, lineHeight: 20, textAlign: 'center', opacity: 0.85 },
+  toastBad: { borderColor: colors.stop },
+  toastIcon: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  toastIconBad: { backgroundColor: colors.stop },
+  toastCopy: { flex: 1, gap: 2 },
+  toastTitle: { color: colors.text, fontSize: 18, fontWeight: '800' },
+  toastText: { color: colors.textSecondary, fontSize: type.caption, lineHeight: 20 },
   dock: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.md },
   pauseGlyph: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   pauseBar: { width: 6, height: 20, borderRadius: 1, backgroundColor: colors.pauseInk },

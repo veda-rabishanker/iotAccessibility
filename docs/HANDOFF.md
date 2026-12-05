@@ -6,7 +6,7 @@
 3. The model files must still be in `computer-vision/detector/weights/`: `yoloe26n_walk.onnx` and `yoloe26n_walk.json` (the ones Arnav sent; gitignored).
 4. `.env.local` in the repo root: the two Supabase values, plus `EXPO_PUBLIC_STRIDER_LIVE_DETECTOR=phone` (detection runs on the phone for the demo, no laptop).
 5. `npx expo prebuild --platform ios --clean`, then check that `ios/Strider/yoloe26n_walk.onnx` exists.
-6. Plug in the iPhone, then `npx expo run:ios --device`. Then `npx expo start` and open the app.
+6. Plug in the iPhone, then `npx expo run:ios --device --configuration Release` (the demo uses a release build: the JavaScript and the `.env.local` values are built into the app, so no Metro server is needed, and **every code change needs this step again**; `prebuild` only again when native modules or `app.json` plugins/permissions change).
 7. Check on the phone:
    - Sign in with the passcode: the fourth digit signs in by itself.
    - Choose destination → Voice: the app asks for the microphone and speech recognition the first time (allow both), then listens, then the spoken place is searched. If it says "Speech needs the latest app build", step 5 or 6 did not run on this pull.
